@@ -16,6 +16,7 @@ workspace = true
 aho-corasick.workspace = true
 image = { workspace = true, default-features = false, features = ["png"] }
 regex.workspace = true
+rqrr.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
@@ -23,6 +24,7 @@ thiserror.workspace = true
 criterion.workspace = true
 insta.workspace = true
 proptest.workspace = true
+qrcode.workspace = true
 serde_json.workspace = true
 
 [[bench]]

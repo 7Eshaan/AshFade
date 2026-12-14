@@ -722,10 +722,10 @@ impl KakusuWorkspace {
             && let Some(ocr) = session.ocr.as_ref()
         {
             session.history.push(session.detections.clone());
-            let manual_boxes: Vec<Detection> = session
+            let preserved_boxes: Vec<Detection> = session
                 .detections
                 .iter()
-                .filter(|d| d.kind == SecretKind::Manual)
+                .filter(|d| matches!(d.kind, SecretKind::Manual | SecretKind::QrCode))
                 .cloned()
                 .collect();
             let mut next = run_detectors_on_ocr(
@@ -738,7 +738,8 @@ impl KakusuWorkspace {
                 &self.config.allowlist,
                 self.config.padding_px,
             );
-            next.extend(manual_boxes);
+            next.extend(preserved_boxes);
+            next.sort_by_key(|d| (d.rect.y, d.rect.x));
             session.detections = next;
             self.hovered_detection = None;
             self.rebuild_redacted_preview(window, cx);

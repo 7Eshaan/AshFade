@@ -153,6 +153,12 @@ impl Palette {
                 rgb(0x022c22).into(),
                 rgb(0xa7f3d0).into(),
             ),
+            SecretKind::QrCode => (
+                rgb(0xd946ef).into(),
+                rgba(0xd946ef24).into(),
+                rgb(0x4a044e).into(),
+                rgb(0xf5d0fe).into(),
+            ),
             SecretKind::HostPath | SecretKind::HighEntropy | SecretKind::Manual => (
                 rgb(0x94a3b8).into(),
                 rgba(0x94a3b822).into(),

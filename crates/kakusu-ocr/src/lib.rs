@@ -42,6 +42,24 @@ impl OcrsBackend {
         let rec = Model::load_static_slice(recognition_model)
             .map_err(|err| OcrError::Backend(format!("loading recognition model: {err}")))?;
 
+        Self::from_models(det, rec)
+    }
+
+    /// Constructs an [`OcrsBackend`] from owned ONNX model buffers (ideal for WASM
+    /// where the browser passes fetched model bytes at runtime without leaking `'static` memory).
+    pub fn from_owned_model_bytes(
+        detection_model: Vec<u8>,
+        recognition_model: Vec<u8>,
+    ) -> Result<Self, OcrError> {
+        let det = Model::load(detection_model)
+            .map_err(|err| OcrError::Backend(format!("loading detection model: {err}")))?;
+        let rec = Model::load(recognition_model)
+            .map_err(|err| OcrError::Backend(format!("loading recognition model: {err}")))?;
+
+        Self::from_models(det, rec)
+    }
+
+    fn from_models(det: Model, rec: Model) -> Result<Self, OcrError> {
         let params = OcrEngineParams {
             detection_model: Some(det),
             recognition_model: Some(rec),

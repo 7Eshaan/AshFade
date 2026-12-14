@@ -5,6 +5,7 @@ members = [
     "crates/kakusu-ocr",
     "crates/kakusu-cli",
     "crates/kakusu-app",
+    "crates/kakusu-wasm",
     "xtask",
 ]
 default-members = [
@@ -66,9 +67,10 @@ xcap = { version = "0.9.11", default-features = false }
 global-hotkey = "0.11.0"
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 
-# Pattern matching
+# Pattern matching & visual detection
 regex = "1.13.2"
 aho-corasick = "1.1.5"
+rqrr = { version = "0.11.0", default-features = false }
 
 # CLI & serialization
 clap = { version = "4.6.10", features = ["derive"] }
@@ -90,6 +92,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 criterion = { version = "0.8.2", default-features = false }
 insta = { version = "1.49.0", features = ["json"] }
 proptest = "1.12.0"
+qrcode = { version = "0.15.0", default-features = false }
+
+# WebAssembly bindings (zero networking; browser try-it demo)
+wasm-bindgen = "0.2.130"
 
 [profile.dev]
 split-debuginfo = "unpacked"

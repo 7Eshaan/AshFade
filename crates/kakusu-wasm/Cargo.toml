@@ -1,0 +1,24 @@
+[package]
+name = "kakusu-wasm"
+description = "WebAssembly bindings for the 100% in-browser Kakusu try-it demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+image = { workspace = true, default-features = false, features = ["png"] }
+kakusu-core.workspace = true
+kakusu-ocr = { workspace = true, default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true

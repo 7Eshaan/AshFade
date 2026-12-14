@@ -40,6 +40,19 @@ Take screenshot  →  Cmd/Ctrl+V into Kakusu  →  secrets auto-detected  →  E
 
 ## Install
 
+### Try it in your browser (zero install, 100% client-side WASM)
+
+Kakusu's pure-Rust core (`kakusu-core` + `ocrs`/`rten` + `rqrr`) compiles directly to WebAssembly and runs inside a local Web Worker with zero uploads:
+
+- **Live demo (GitHub Pages)**: [7eshaan.github.io/Kakusu](https://7eshaan.github.io/Kakusu/) (enabled via [`.github/workflows/pages.yml`](.github/workflows/pages.yml))
+- **Run locally**:
+  ```sh
+  rustup target add wasm32-unknown-unknown
+  cargo install wasm-bindgen-cli --version 0.2.130 --locked
+  cargo xtask build-web
+  python3 -m http.server -d web 8080
+  ```
+
 ### Pre-built binaries (macOS, Linux, Windows)
 
 Download the latest release archive (`kakusu` + `kakusu-app`, models embedded) from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases) and verify against `SHA256SUMS.txt`.
@@ -144,7 +157,8 @@ capture_group = 1
 |---|---|---|
 | **Known-format API keys & tokens** | AWS (`AKIA`/`ASIA`), GitHub (`ghp_`/`gho_`/`ghs_`/`github_pat_`), GitLab (`glpat-`), Slack (`xox[baprs]-`), Stripe (`sk_live_`/`rk_live_`), OpenAI (`sk-`/`sk-proj-`), Anthropic (`sk-ant-`), Google (`AIza`), Hugging Face (`hf_`), npm (`npm_`), SendGrid (`SG.`), Twilio (`SK`), Discord bot tokens, JWTs (`eyJ…`), PEM private key blocks (multi-line & truncated), `Authorization: Bearer` (token only) | `Minimal`, `Balanced`, `Paranoid` |
 | **Context rules (value only)** | `.env`, shell `export`, YAML, JSON keys containing `SECRET`, `TOKEN`, `PASSWORD`, `KEY`, `CREDENTIAL`, `PRIVATE`, `AUTH`, `DATABASE_URL` (keeps key visible, hides value); `scheme://user:pass@host` connection strings | `Balanced`, `Paranoid` |
-| **PII & Host Identity** | Emails, phone numbers, IPv4/IPv6, MAC addresses, **Luhn-validated** credit cards, **mod-97** IBANs, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>` (username only), terminal `user@hostname` prompts | `Balanced`, `Paranoid` |
+| **PII & Host Identity** | Emails, phone numbers, IPv4/IPv6, MAC addresses, **Luhn-validated** credit cards, **mod-97** IBANs, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>` (username only), terminal `user@hostname` prompts, and **consistent username/hostname propagation** across the entire screenshot | `Balanced`, `Paranoid` |
+| **QR Codes** | Standard dark-on-light and inverted dark-mode QR codes (2FA TOTP `otpauth://`, Wi-Fi credentials, payment URIs, embedded auth links) — decoded payloads are never logged or exposed | All |
 | **Regional packs (opt-in)** | **India** (Aadhaar with **Verhoeff** checksum, PAN, `+91`), **US** (SSA-validated SSN), **EU** (VAT IDs + IBANs) | `Balanced`, `Paranoid` |
 | **Entropy fallback** | High-entropy unknown tokens (Shannon entropy + length + mixed charset heuristics) | `Paranoid` |
 | **Allowlist (never redacted)** | `127.0.0.1`, `0.0.0.0`, `::1`, `localhost`, `example.com/org/net` + custom user tokens/domains | All |
@@ -221,14 +235,16 @@ Kakusu/
 ├─ crates/
 │  ├─ kakusu-core/      # #![forbid(unsafe_code)], pure logic, zero I/O, WASM-friendly
 │  │   ├─ ocr.rs        #   OcrBackend trait, BBox, Word (with char_boxes), TextLine
-│  │   ├─ detect/       #   known, context, pii, checksums, regional/{india,us,eu}, entropy, custom, allowlist
+│  │   ├─ detect/       #   known, context, pii, identity, qr, checksums, regional/{india,us,eu}, entropy, custom, allowlist
 │  │   ├─ locate.rs     #   DocumentIndex: sub-word / cross-word / multi-line span -> BBox
 │  │   ├─ redact.rs     #   irreversible Blur / Pixelate / Solid / Label + clean PNG + proptest
 │  │   └─ pipeline.rs   #   OcrBackend -> Detectors -> Allowlist -> Locator -> Redactor
 │  ├─ kakusu-ocr/       # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX, dark-mode inversion, recall suite)
 │  ├─ kakusu-cli/       # `kakusu` binary (redact, --json, stdin/stdout pipes, `kakusu check`, .kakusu.toml)
-│  └─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
-├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench
+│  ├─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
+│  └─ kakusu-wasm/      # WebAssembly bindings for the 100% in-browser try-it demo (`web/`)
+├─ web/                 # Zero-dependency HTML/CSS/JS + Web Worker demo (GitHub Pages)
+├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, build-web
 ├─ assets/demo/         # Synthetic before/after demo screenshots (clearly fake secrets only)
 ├─ docs/launch.md       # X / Show HN / r/rust launch kit
 └─ deny.toml            # Offline & license enforcement
@@ -240,7 +256,8 @@ Kakusu/
 
 - [x] **v0.1**: Embedded pure-Rust OCR, layered detectors + regional packs, provably irreversible redaction, GPUI 0.3 desktop app (paste/drop/open/save, click-toggle, manual drag boxes, undo/redo, hover explanations, dark/light theme, TOML config), CLI + pipes
 - [x] **v0.2**: `kakusu check` CI/pre-commit linter, `.kakusu.toml` custom rules, draggable Before/After split slider, 360 ms scanline sweep, opt-in Auto-Watch tray mode, global hotkey screen capture, Criterion benchmarks, 3-OS release pipeline
-- [ ] **v0.3**: WebAssembly browser demo (`kakusu-core` + `ocrs` on GitHub Pages), QR/barcode detection, optional native OS OCR / PaddleOCR (`ort`) backend behind feature flag, tray-mode RAM unloading (`< 80 MB` idle RSS)
+- [x] **v0.3 (core extras)**: WebAssembly try-it-in-browser demo (`kakusu-wasm` + `web/` + GitHub Pages CI), pure-Rust QR code detection & irreversible redaction (`rqrr`), consistent terminal username/hostname redaction across screenshots
+- [ ] **Future**: Optional native OS OCR (`Apple Vision` / `Windows.Media.Ocr`) and `ort` PaddleOCR backends behind feature flags, tray-mode `rten` weight unloading (`< 80 MB` idle RSS)
 
 ---
 

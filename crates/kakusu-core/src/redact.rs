@@ -401,6 +401,7 @@ const fn label_colors(kind: SecretKind) -> (Rgb<u8>, Rgb<u8>, Rgb<u8>) {
         SecretKind::NetworkAddress => {
             (Rgb([14, 50, 38]), Rgb([16, 185, 129]), Rgb([167, 243, 208]))
         }
+        SecretKind::QrCode => (Rgb([54, 20, 62]), Rgb([217, 70, 239]), Rgb([245, 208, 254])),
         SecretKind::HostPath | SecretKind::HighEntropy | SecretKind::Manual => (
             Rgb([30, 36, 46]),
             Rgb([100, 116, 139]),

@@ -34,8 +34,10 @@ Use this outline when publishing v0.1 / v0.2 to X, Hacker News, and r/rust.
 
 ### Tweet 4 (Bonus viral features + CTA)
 > Also ships with:
+> - **Try it in your browser (zero install, 100% WASM)**: https://7eshaan.github.io/Kakusu/ (disconnect Wi-Fi after models load — 0 uploads!)
 > - **Auto-Watch mode**: screenshot like normal, Kakusu cleans your clipboard automatically and flashes ✓ in the tray
-> - **Before/After split slider** (`B`) + **Label chips** (`API KEY`, `SECRET`, `EMAIL`, `IP / NET`)
+> - **QR code detection**: catches 2FA TOTP & Wi-Fi QR codes and destroys them irreversibly
+> - **Before/After split slider** (`B`) + **Label chips** (`API KEY`, `SECRET`, `EMAIL`, `IP / NET`, `QR CODE`)
 > - **`kakusu check docs/`**: lint your repo's screenshots in CI / pre-commit and fail non-zero if any secret leaked
 >
 > MIT / Apache-2.0. Built on Rust 2024 + Zed's new standalone GPUI 0.3.
@@ -70,7 +72,7 @@ Use this outline when publishing v0.1 / v0.2 to X, Hacker News, and r/rust.
 > Kakusu (隠す): A 100% offline screenshot secret redactor built with Rust 2024, standalone GPUI 0.3, and pure-Rust ocrs/rten
 
 **Body highlights:**
-- Clean 5-crate workspace (`kakusu-core` with `#![forbid(unsafe_code)]`, `kakusu-ocr`, `kakusu-cli`, `kakusu-app`, `xtask`)
+- Clean 6-crate workspace (`kakusu-core` with `#![forbid(unsafe_code)]`, `kakusu-ocr`, `kakusu-cli`, `kakusu-app`, `kakusu-wasm`, `xtask`) — exact same pure-Rust engine compiles to native GPUI, CLI, and `wasm32-unknown-unknown`!
 - Real lessons from adopting standalone `gpui 0.3.0` + `gpui_platform` (BGRA `RenderImage`, `runtime_shaders` for Xcode-less macOS dev builds, `arboard` fallback for Linux image clipboard writes & macOS dual-type pasteboards, pure-Rust `ksni` tray icon on Linux)
 - Real lessons from `ocrs 0.14` + `rten 0.28` on dark monospace terminal screenshots (dark-mode inversion, adaptive upscaling, connector-aware word rejoining, exact per-character bounding boxes)
 - Criterion benchmarks + `proptest` irreversibility proof + `cargo-deny` zero-network-crates CI gate

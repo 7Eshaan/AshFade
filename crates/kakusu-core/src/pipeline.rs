@@ -3,7 +3,9 @@
 use image::RgbImage;
 use thiserror::Error;
 
-use crate::detect::{Allowlist, Detection, Detector, Preset, Region, default_detectors};
+use crate::detect::{
+    Allowlist, Detection, Detector, Preset, Region, default_detectors, detect_qr_codes,
+};
 use crate::locate::DocumentIndex;
 use crate::ocr::{OcrBackend, OcrError, OcrOutput};
 use crate::redact::{RedactionStyle, redact_in_place};
@@ -21,6 +23,8 @@ pub struct PipelineConfig {
     pub regions: Vec<Region>,
     /// Exact tokens and domain suffixes that should never be redacted.
     pub allowlist: Allowlist,
+    /// Whether to scan image pixels for QR codes (2FA TOTP, Wi-Fi, auth links).
+    pub detect_qr_codes: bool,
 }
 
 impl Default for PipelineConfig {
@@ -31,6 +35,7 @@ impl Default for PipelineConfig {
             padding_px: 4,
             regions: Vec::new(),
             allowlist: Allowlist::default(),
+            detect_qr_codes: true,
         }
     }
 }
@@ -94,7 +99,11 @@ impl<B: OcrBackend> Pipeline<B> {
             }
         }
 
-        let detections = index.locate(&all_matches, config.padding_px, width, height);
+        let mut detections = index.locate(&all_matches, config.padding_px, width, height);
+        if config.detect_qr_codes {
+            detections.extend(detect_qr_codes(image, config.padding_px));
+            detections.sort_by_key(|d| (d.rect.y, d.rect.x));
+        }
         Ok((ocr, detections))
     }
 

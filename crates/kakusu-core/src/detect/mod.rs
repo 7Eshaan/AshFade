@@ -5,8 +5,10 @@ pub mod checksum;
 pub mod context;
 pub mod custom;
 pub mod entropy;
+pub mod identity;
 pub mod known;
 pub mod pii;
+pub mod qr;
 pub mod regional;
 
 use std::ops::Range;
@@ -19,8 +21,10 @@ pub use allowlist::Allowlist;
 pub use context::ContextDetector;
 pub use custom::{CustomRule, CustomRuleError, CustomRulesDetector};
 pub use entropy::EntropyDetector;
+pub use identity::IdentityConsistencyDetector;
 pub use known::KnownFormatDetector;
 pub use pii::PiiDetector;
+pub use qr::detect_qr_codes;
 pub use regional::{Region, RegionalDetector};
 
 /// Category of sensitive information detected in a screenshot.
@@ -49,6 +53,8 @@ pub enum SecretKind {
     HostPath,
     /// High-entropy suspicious string caught by entropy fallback.
     HighEntropy,
+    /// QR code containing potential 2FA secrets, Wi-Fi credentials, or auth tokens.
+    QrCode,
     /// Region manually drawn by the user.
     Manual,
 }
@@ -68,6 +74,7 @@ impl SecretKind {
             Self::GovernmentId => "ID",
             Self::HostPath => "PATH",
             Self::HighEntropy => "ENTROPY",
+            Self::QrCode => "QR CODE",
             Self::Manual => "REDACTED",
         }
     }
@@ -141,6 +148,7 @@ pub fn default_detectors(regions: &[Region]) -> Vec<Box<dyn Detector>> {
         Box::new(KnownFormatDetector),
         Box::new(ContextDetector),
         Box::new(PiiDetector),
+        Box::new(IdentityConsistencyDetector),
         Box::new(RegionalDetector::new(regions.iter().copied())),
         Box::new(EntropyDetector::default()),
     ]

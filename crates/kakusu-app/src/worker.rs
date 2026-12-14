@@ -9,7 +9,7 @@ use image::{Frame, RgbImage, RgbaImage};
 use kakusu_core::locate::DocumentIndex;
 use kakusu_core::{
     Allowlist, CustomRule, CustomRulesDetector, Detection, OcrBackend, OcrOutput, Preset,
-    RedactionStyle, Region, default_detectors, encode_clean_png, redact_in_place,
+    RedactionStyle, Region, default_detectors, detect_qr_codes, encode_clean_png, redact_in_place,
 };
 use kakusu_ocr::OcrsBackend;
 
@@ -63,7 +63,7 @@ impl OcrEngineHandle {
         let ocr = engine
             .recognize(image)
             .map_err(|err| anyhow!("OCR failed: {err}"))?;
-        let detections = run_detectors_on_ocr(
+        let mut detections = run_detectors_on_ocr(
             &ocr,
             image.width(),
             image.height(),
@@ -73,6 +73,8 @@ impl OcrEngineHandle {
             allowlist,
             padding_px,
         );
+        detections.extend(detect_qr_codes(image, padding_px));
+        detections.sort_by_key(|d| (d.rect.y, d.rect.x));
         Ok(ScanResult {
             ocr,
             detections,

@@ -19,6 +19,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux GPUI system libraries
         run: |
@@ -43,6 +44,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
         run: cargo test --workspace
+      - name: Verify WASM target build (kakusu-wasm)
+        run: cargo check --locked --target wasm32-unknown-unknown -p kakusu-wasm
 
   supply-chain:
     name: Supply Chain & Offline Guarantee

@@ -15,3 +15,8 @@
 
 # Snapshot test pending files
 **/*.snap.new
+
+# Generated WASM web demo artifacts (built by `cargo xtask build-web`)
+/web/pkg/
+/web/models/
+/web/demo/

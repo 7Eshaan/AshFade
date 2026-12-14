@@ -248,6 +248,7 @@ fn build_pipeline_settings(
         padding_px,
         regions,
         allowlist,
+        detect_qr_codes: true,
     };
     Ok((config, project.custom_rules))
 }

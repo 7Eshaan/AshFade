@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kakusu (隠す) — 100% Offline In-Browser Secret Redactor</title>
+  <meta name="description" content="Automatically detect and irreversibly redact API keys, .env secrets, emails, IPs, and QR codes in screenshots. Runs 100% locally in WebAssembly — zero uploads." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-name">Kakusu</span>
+        <span class="brand-jp">隠す</span>
+        <span class="pill pill-offline" title="All OCR, detection, QR scanning, and redaction run locally inside your browser via WebAssembly. Open DevTools Network tab to verify zero uploads.">
+          <span class="dot"></span>
+          100% Local WASM · 0 Uploads
+        </span>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="engine-status" class="pill pill-status">Initializing WASM…</span>
+        <button id="btn-sample" class="btn btn-subtle" type="button" title="Load a synthetic terminal screenshot containing fake secrets">
+          Try sample
+        </button>
+        <button id="btn-open" class="btn btn-subtle" type="button" title="Open an image from disk">
+          Open image
+        </button>
+        <a class="btn btn-subtle" href="https://github.com/7Eshaan/Kakusu" target="_blank" rel="noopener noreferrer">
+          GitHub ↗
+        </a>
+        <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+      </div>
+    </header>
+
+    <main id="stage-host" class="stage-host">
+      <!-- Empty state -->
+      <section id="empty-state" class="empty-state">
+        <div id="dropzone" class="dropzone" tabindex="0">
+          <div class="dropzone-icon" aria-hidden="true">⌘V</div>
+          <h1>Press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd> to paste a screenshot</h1>
+          <p class="subtitle">
+            Drop an image or paste directly from your clipboard. Kakusu finds API keys,
+            <code>.env</code> secrets, emails, IPs, cards, and QR codes — then irreversibly
+            destroys their pixels inside your browser.
+          </p>
+          <div class="empty-actions">
+            <button id="btn-empty-sample" class="btn btn-primary" type="button">
+              Try sample screenshot
+            </button>
+            <button id="btn-empty-open" class="btn btn-subtle" type="button">
+              Choose image file…
+            </button>
+          </div>
+          <p class="verify-hint">
+            Privacy proof: once the SHA-256 pinned ONNX models load, disconnect your Wi-Fi or inspect
+            DevTools → Network — <strong>0 bytes leave your browser</strong>.
+          </p>
+        </div>
+      </section>
+
+      <!-- Active workspace -->
+      <section id="workspace" class="workspace hidden">
+        <div id="info-strip" class="info-strip">
+          <span id="hover-explanation" class="hover-explanation">
+            Click any box to toggle · Drag on image to add a manual region · Right-click manual box to remove · Press <kbd>B</kbd> for Before/After slider
+          </span>
+          <span id="scan-timing" class="scan-timing"></span>
+        </div>
+
+        <div class="canvas-viewport">
+          <div id="canvas-stage" class="canvas-stage">
+            <canvas id="preview-canvas"></canvas>
+            <canvas id="before-canvas" class="before-canvas hidden"></canvas>
+            <div id="scanline" class="scanline hidden"></div>
+            <div id="overlay-layer" class="overlay-layer"></div>
+            <div id="manual-draft" class="manual-draft hidden"></div>
+            <div id="split-divider" class="split-divider hidden" aria-label="Before and after comparison divider">
+              <div class="split-handle">⇆</div>
+              <span class="split-tag split-tag-before">BEFORE</span>
+              <span class="split-tag split-tag-after">AFTER</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer id="bottom-bar" class="bottom-bar hidden">
+      <div class="bar-left">
+        <span id="count-label" class="count-label">0 items hidden</span>
+        <div class="control-group">
+          <label for="select-style">Style</label>
+          <select id="select-style">
+            <option value="blur" selected>Blur</option>
+            <option value="pixelate">Pixelate</option>
+            <option value="solid">Solid</option>
+            <option value="label">Label</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <label for="select-preset">Preset</label>
+          <select id="select-preset">
+            <option value="balanced" selected>Balanced</option>
+            <option value="paranoid">Paranoid</option>
+            <option value="minimal">Minimal</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="bar-right">
+        <button id="btn-compare" class="btn btn-subtle" type="button" title="Toggle draggable Before/After split slider (B)">
+          Before / After
+        </button>
+        <button id="btn-reset" class="btn btn-subtle" type="button" title="Clear image (Esc)">
+          Clear
+        </button>
+        <button id="btn-download" class="btn btn-subtle" type="button" title="Save metadata-free PNG (Ctrl/Cmd+S)">
+          Save PNG
+        </button>
+        <button id="btn-copy" class="btn btn-primary" type="button" title="Copy clean PNG to clipboard (Enter)">
+          Copy clean image ⏎
+        </button>
+      </div>
+    </footer>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
