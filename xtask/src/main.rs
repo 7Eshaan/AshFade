@@ -40,6 +40,7 @@ fn main() -> Result<()> {
         Some("verify-models") => verify_models(),
         Some("bench") => run_benchmarks(),
         Some("build-web") => build_web(),
+        Some("bundle-macos") => bundle_macos(&args.collect::<Vec<_>>()),
         Some("help") | None => {
             print_usage();
             Ok(())
@@ -222,6 +223,273 @@ fn build_web() -> Result<()> {
     Ok(())
 }
 
+fn bundle_macos(extra_args: &[String]) -> Result<()> {
+    let root = workspace_root()?;
+    let mut release = false;
+    let mut bin_override: Option<PathBuf> = None;
+    let mut out_override: Option<PathBuf> = None;
+
+    let mut idx = 0;
+    while idx < extra_args.len() {
+        match extra_args[idx].as_str() {
+            "--release" => release = true,
+            "--bin" => {
+                idx += 1;
+                let val = extra_args.get(idx).context("expected path after `--bin`")?;
+                bin_override = Some(PathBuf::from(val));
+            }
+            "--out" => {
+                idx += 1;
+                let val = extra_args.get(idx).context("expected path after `--out`")?;
+                out_override = Some(PathBuf::from(val));
+            }
+            other => bail!("unknown flag for `bundle-macos`: {other}"),
+        }
+        idx += 1;
+    }
+
+    let bin_src = if let Some(path) = bin_override {
+        if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        }
+    } else {
+        let mut build_args = vec!["build", "-p", "kakusu-app"];
+        if release {
+            build_args.push("--release");
+        }
+        println!(
+            "building kakusu-app ({}) ...",
+            if release { "release" } else { "debug" }
+        );
+        let status = Command::new("cargo")
+            .args(&build_args)
+            .current_dir(&root)
+            .status()
+            .context("building kakusu-app for macOS bundle")?;
+        if !status.success() {
+            bail!("cargo build -p kakusu-app failed with status {status}");
+        }
+        let profile_dir = if release { "release" } else { "debug" };
+        root.join("target").join(profile_dir).join("kakusu-app")
+    };
+
+    let app_dir = match out_override {
+        Some(path) if path.is_absolute() => path,
+        Some(path) => root.join(path),
+        None => root.join("target/Kakusu.app"),
+    };
+    let contents_dir = app_dir.join("Contents");
+    let macos_dir = contents_dir.join("MacOS");
+    let resources_dir = contents_dir.join("Resources");
+
+    fs::create_dir_all(&macos_dir)?;
+    fs::create_dir_all(&resources_dir)?;
+
+    let bin_dst = macos_dir.join("Kakusu");
+    fs::copy(&bin_src, &bin_dst)
+        .with_context(|| format!("copying {} -> {}", bin_src.display(), bin_dst.display()))?;
+
+    write_macos_icns(&root, &resources_dir.join("Kakusu.icns"))?;
+    write_macos_plist(&contents_dir.join("Info.plist"))?;
+
+    println!(
+        "bundled macOS app -> {} (launch with `open {}`)",
+        app_dir.display(),
+        app_dir.display()
+    );
+    Ok(())
+}
+
+fn write_macos_icns(root: &Path, icns_path: &Path) -> Result<()> {
+    let iconset_dir = root.join("target/Kakusu.iconset");
+    let _ = fs::remove_dir_all(&iconset_dir);
+    fs::create_dir_all(&iconset_dir)?;
+    let icon_sizes: &[(&str, usize)] = &[
+        ("icon_16x16.png", 16),
+        ("icon_16x16@2x.png", 32),
+        ("icon_32x32.png", 32),
+        ("icon_32x32@2x.png", 64),
+        ("icon_128x128.png", 128),
+        ("icon_128x128@2x.png", 256),
+        ("icon_256x256.png", 256),
+        ("icon_256x256@2x.png", 512),
+        ("icon_512x512.png", 512),
+        ("icon_512x512@2x.png", 1024),
+    ];
+    for &(name, px_size) in icon_sizes {
+        let png = render_macos_app_icon_png(px_size)?;
+        fs::write(iconset_dir.join(name), png)?;
+    }
+
+    let icon_status = Command::new("iconutil")
+        .args(["-c", "icns", "-o"])
+        .arg(icns_path)
+        .arg(&iconset_dir)
+        .status()
+        .context("running macOS `iconutil` to create Kakusu.icns")?;
+    let _ = fs::remove_dir_all(&iconset_dir);
+    if !icon_status.success() {
+        bail!("iconutil failed with status {icon_status}");
+    }
+    Ok(())
+}
+
+fn write_macos_plist(plist_path: &Path) -> Result<()> {
+    let version = env!("CARGO_PKG_VERSION");
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Kakusu</string>
+    <key>CFBundleDisplayName</key>
+    <string>Kakusu</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.kakusu.app</string>
+    <key>CFBundleVersion</key>
+    <string>{version}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{version}</string>
+    <key>CFBundleExecutable</key>
+    <string>Kakusu</string>
+    <key>CFBundleIconFile</key>
+    <string>Kakusu</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+</dict>
+</plist>
+"#
+    );
+    fs::write(plist_path, plist).context("writing Info.plist")
+}
+
+fn render_macos_app_icon_png(size: usize) -> Result<Vec<u8>> {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let mut rgba = vec![0u8; size * size * 4];
+    let s = size as f32;
+    let center = s * 0.5;
+    let half = s * 0.41;
+    let radius = s * 0.19;
+
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+
+            let shadow_d = sd_rounded_box(fx, fy - s * 0.018, center, center, half, half, radius);
+            if shadow_d > 0.0 && shadow_d < s * 0.055 {
+                let falloff = (1.0 - shadow_d / (s * 0.055)).powi(2);
+                blend_rgba(&mut rgba, size, x, y, [0, 0, 0], falloff * 0.34);
+            }
+
+            let body_d = sd_rounded_box(fx, fy, center, center, half, half, radius);
+            let body_cov = (0.75 - body_d).clamp(0.0, 1.0);
+            if body_cov > 0.0 {
+                let v = ((fy - (center - half)) / (half * 2.0)).clamp(0.0, 1.0);
+                let base_r = (32.0 - v * 12.0).round() as u8;
+                let base_g = (31.0 - v * 12.0).round() as u8;
+                let base_b = (28.0 - v * 11.0).round() as u8;
+                blend_rgba(&mut rgba, size, x, y, [base_r, base_g, base_b], body_cov);
+
+                let rim_cov = (s * 0.012 - body_d.abs()).clamp(0.0, 1.0);
+                let rim_alpha = if v < 0.35 { 0.45 } else { 0.22 };
+                blend_rgba(
+                    &mut rgba,
+                    size,
+                    x,
+                    y,
+                    [98, 95, 86],
+                    body_cov * rim_cov * rim_alpha,
+                );
+            }
+
+            let top_bar = sd_rounded_box(
+                fx,
+                fy,
+                center - s * 0.045,
+                center - s * 0.145,
+                s * 0.195,
+                s * 0.032,
+                s * 0.016,
+            );
+            let bot_bar = sd_rounded_box(
+                fx,
+                fy,
+                center - s * 0.085,
+                center + s * 0.145,
+                s * 0.155,
+                s * 0.032,
+                s * 0.016,
+            );
+            let doc_cov = (0.75 - top_bar.min(bot_bar)).clamp(0.0, 1.0);
+            if doc_cov > 0.0 {
+                blend_rgba(&mut rgba, size, x, y, [168, 164, 152], doc_cov * 0.85);
+            }
+
+            let bar_d = sd_rounded_box(fx, fy, center, center, s * 0.275, s * 0.068, s * 0.028);
+            let bar_cov = (0.75 - bar_d).clamp(0.0, 1.0);
+            if bar_cov > 0.0 {
+                let bar_v = ((fy - (center - s * 0.068)) / (s * 0.136)).clamp(0.0, 1.0);
+                let r = (238.0 - bar_v * 18.0).round() as u8;
+                let g = (84.0 - bar_v * 16.0).round() as u8;
+                let b = (52.0 - bar_v * 12.0).round() as u8;
+                blend_rgba(&mut rgba, size, x, y, [r, g, b], bar_cov);
+            }
+        }
+    }
+
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgba, size as u32, size as u32, ExtendedColorType::Rgba8)
+        .context("encoding Kakusu macOS icon PNG")?;
+    Ok(png)
+}
+
+fn sd_rounded_box(
+    px: f32,
+    py: f32,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    radius: f32,
+) -> f32 {
+    let qx = (px - cx).abs() - (half_w - radius);
+    let qy = (py - cy).abs() - (half_h - radius);
+    let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    out + inside - radius
+}
+
+fn blend_rgba(rgba: &mut [u8], size: usize, x: usize, y: usize, color: [u8; 3], alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.001 || x >= size || y >= size {
+        return;
+    }
+    let idx = (y * size + x) * 4;
+    let dst_a = f32::from(rgba[idx + 3]) / 255.0;
+    let out_a = a + dst_a * (1.0 - a);
+    if out_a <= 0.001 {
+        return;
+    }
+    for c in 0..3 {
+        let src_c = f32::from(color[c]) / 255.0;
+        let dst_c = f32::from(rgba[idx + c]) / 255.0;
+        let out_c = (src_c * a + dst_c * dst_a * (1.0 - a)) / out_a;
+        rgba[idx + c] = (out_c * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    rgba[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
 fn print_usage() {
     println!("Usage: cargo xtask <command>");
     println!();
@@ -230,4 +498,5 @@ fn print_usage() {
     println!("  verify-models  Verify SHA-256 checksums of local models/");
     println!("  bench          Run Criterion benchmarks for kakusu-core");
     println!("  build-web      Build the 100% client-side WASM demo into web/");
+    println!("  bundle-macos   Build target/Kakusu.app with custom Kakusu.icns icon");
 }

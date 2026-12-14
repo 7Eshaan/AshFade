@@ -1,17 +1,21 @@
-//! System tray icon (`tray-icon` with pure-Rust `ksni` on Linux) and global hotkey
-//! (`global-hotkey`) isolated from GPUI's rendering code.
+//! System tray icon (`tray-icon` with pure-Rust `ksni` on Linux) with Retina-sharp
+//! multi-frame menu bar animations (idle shutter, Auto-Watch armed dot, scanning laser sweep,
+//! and jade checkmark draw-in) plus global hotkey (`global-hotkey`).
 //!
 //! Initialization must run on the main thread (after `gpui_platform::application().run(...)`
 //! starts the platform event loop). Failures on headless/restricted environments degrade
 //! gracefully without breaking the desktop app.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+/// Number of smooth frames in the menu bar scanning sweep animation.
+pub(crate) const TRAY_SCAN_FRAMES: usize = 10;
+
+/// Number of smooth frames in the menu bar checkmark draw-in animation.
+pub(crate) const TRAY_SUCCESS_FRAMES: usize = 6;
 
 /// High-level events dispatched from the system tray or global hotkey into the GPUI app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +30,7 @@ pub(crate) enum DesktopEvent {
     Quit,
 }
 
-/// Owns the OS tray icon handle and global hotkey registration for the lifetime of the app.
+/// Owns the OS tray icon handle, pre-rendered Retina animation frames, and global hotkey manager.
 pub(crate) struct DesktopBridge {
     tray: Option<TrayIcon>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
@@ -35,16 +39,17 @@ pub(crate) struct DesktopBridge {
     menu_capture_id: MenuId,
     menu_autowatch_id: MenuId,
     menu_quit_id: MenuId,
-    default_icon: Option<Icon>,
-    check_icon: Option<Icon>,
-    flashed: Arc<AtomicBool>,
+    idle_icon: Option<Icon>,
+    watching_icon: Option<Icon>,
+    scan_frames: Vec<Icon>,
+    success_frames: Vec<Icon>,
 }
 
 impl DesktopBridge {
     /// Attempts to initialize the system tray and global capture hotkey (`Cmd/Ctrl+Shift+6`).
     pub(crate) fn init() -> Self {
         let menu = Menu::new();
-        let show_item = MenuItem::new("Show Kakusu", true, None);
+        let show_item = MenuItem::new("Open Kakusu", true, None);
         let capture_item = MenuItem::new(
             if cfg!(target_os = "macos") {
                 "Capture Screen (⌘⇧6)"
@@ -67,18 +72,34 @@ impl DesktopBridge {
         let _ = menu.append(&autowatch_item);
         let _ = menu.append(&quit_item);
 
-        let default_icon = build_tray_icon(false).ok();
-        let check_icon = build_tray_icon(true).ok();
+        // Pre-render all Retina 44x44 menu bar frames once at startup for zero-allocation swaps.
+        let idle_icon = build_shutter_icon(false, None).ok();
+        let watching_icon = build_shutter_icon(true, None).ok();
+        let scan_frames: Vec<Icon> = (0..TRAY_SCAN_FRAMES)
+            .filter_map(|idx| {
+                let t = idx as f32 / (TRAY_SCAN_FRAMES.saturating_sub(1)).max(1) as f32;
+                build_shutter_icon(false, Some(t)).ok()
+            })
+            .collect();
+        let success_frames: Vec<Icon> = (0..TRAY_SUCCESS_FRAMES)
+            .filter_map(|idx| {
+                let t = (idx + 1) as f32 / TRAY_SUCCESS_FRAMES as f32;
+                build_success_seal_icon(t).ok()
+            })
+            .collect();
 
-        let tray = default_icon.as_ref().and_then(|icon| {
+        let tray = idle_icon.as_ref().and_then(|icon| {
             TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("Kakusu (隠す) — Offline Screenshot Redactor")
+                .with_tooltip("Kakusu — Offline Screenshot Redactor")
                 .with_icon(icon.clone())
                 .build()
                 .map_err(|err| tracing::warn!(?err, "system tray unavailable"))
                 .ok()
         });
+
+        #[cfg(target_os = "macos")]
+        set_macos_dock_icon();
 
         let (hotkey_manager, capture_hotkey_id) = register_capture_hotkey();
 
@@ -90,9 +111,10 @@ impl DesktopBridge {
             menu_capture_id,
             menu_autowatch_id,
             menu_quit_id,
-            default_icon,
-            check_icon,
-            flashed: Arc::new(AtomicBool::new(false)),
+            idle_icon,
+            watching_icon,
+            scan_frames,
+            success_frames,
         }
     }
 
@@ -127,18 +149,37 @@ impl DesktopBridge {
         events
     }
 
-    /// Switches the tray icon to the emerald ✓ cleaned badge (or restores the default badge).
-    pub(crate) fn set_check_badge(&self, active: bool) {
+    /// Sets the tray icon to its resting state (plain idle or Auto-Watch jade-armed badge).
+    pub(crate) fn set_resting_icon(&self, watching: bool) {
         if let Some(tray) = self.tray.as_ref() {
-            let icon = if active {
-                self.check_icon.as_ref()
+            let icon = if watching {
+                self.watching_icon.as_ref()
             } else {
-                self.default_icon.as_ref()
+                self.idle_icon.as_ref()
             };
             if let Some(icon) = icon {
                 let _ = tray.set_icon(Some(icon.clone()));
-                self.flashed.store(active, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// Displays frame `frame % TRAY_SCAN_FRAMES` of the vermilion laser-sweep menu bar animation.
+    pub(crate) fn set_scan_frame(&self, frame: usize) {
+        if let Some(tray) = self.tray.as_ref()
+            && !self.scan_frames.is_empty()
+        {
+            let icon = &self.scan_frames[frame % self.scan_frames.len()];
+            let _ = tray.set_icon(Some(icon.clone()));
+        }
+    }
+
+    /// Displays frame `frame.min(TRAY_SUCCESS_FRAMES - 1)` of the jade checkmark draw-in seal.
+    pub(crate) fn set_success_frame(&self, frame: usize) {
+        if let Some(tray) = self.tray.as_ref()
+            && !self.success_frames.is_empty()
+        {
+            let idx = frame.min(self.success_frames.len() - 1);
+            let _ = tray.set_icon(Some(self.success_frames[idx].clone()));
         }
     }
 
@@ -180,53 +221,122 @@ fn register_capture_hotkey() -> (Option<GlobalHotKeyManager>, Option<u32>) {
     }
 }
 
-/// Synthesizes a crisp 32×32 RGBA tray icon programmatically (no external icon assets).
-/// When `checked` is true, draws an emerald ✓ badge indicating Auto-Watch cleaned a screenshot.
-fn build_tray_icon(checked: bool) -> Result<Icon, tray_icon::BadIcon> {
-    const SIZE: usize = 32;
+/// Anti-aliased signed distance to a centered rounded rectangle.
+fn sd_rounded_box(
+    px: f32,
+    py: f32,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    radius: f32,
+) -> f32 {
+    let qx = (px - cx).abs() - (half_w - radius);
+    let qy = (py - cy).abs() - (half_h - radius);
+    let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    out + inside - radius
+}
+
+/// Anti-aliased distance from point `(px, py)` to line segment `(ax, ay) -> (bx, by)`.
+fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = (bax * bax + bay * bay).max(1e-6);
+    let h = ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0);
+    ((pax - bax * h).powi(2) + (pay - bay * h).powi(2)).sqrt()
+}
+
+fn blend_pixel(rgba: &mut [u8], size: usize, x: usize, y: usize, color: [u8; 3], alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.001 || x >= size || y >= size {
+        return;
+    }
+    let idx = (y * size + x) * 4;
+    let dst_a = f32::from(rgba[idx + 3]) / 255.0;
+    let out_a = a + dst_a * (1.0 - a);
+    if out_a <= 0.001 {
+        return;
+    }
+    for c in 0..3 {
+        let src_c = f32::from(color[c]) / 255.0;
+        let dst_c = f32::from(rgba[idx + c]) / 255.0;
+        let out_c = (src_c * a + dst_c * dst_a * (1.0 - a)) / out_a;
+        rgba[idx + c] = (out_c * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    rgba[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+/// Synthesizes a Retina 44×44 anti-aliased Kakusu shutter mark for the menu bar.
+/// - `watching`: adds a quiet jade armed indicator dot at top-right.
+/// - `scan_t`: when `Some(0.0..=1.0)`, animates a vermilion scanline sweeping across the aperture.
+fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_icon::BadIcon> {
+    const SIZE: usize = 44;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    let center = (SIZE as f32) * 0.5;
 
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let idx = (y * SIZE + x) * 4;
-            // Rounded square badge from 3..29.
-            let in_box = (3..29).contains(&x) && (3..29).contains(&y);
-            let corner = !(6..=25).contains(&x) && !(6..=25).contains(&y);
-            if !in_box || corner {
-                continue;
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+
+            // Outer obsidian seal body
+            let outer_d = sd_rounded_box(fx, fy, center, center, 17.5, 17.5, 5.5);
+            let outer_cov = (0.7 - outer_d).clamp(0.0, 1.0);
+            if outer_cov > 0.0 {
+                // Warm obsidian ground + subtle warm ivory rim
+                let rim_cov = (1.6 - outer_d.abs()).clamp(0.0, 1.0);
+                blend_pixel(&mut rgba, SIZE, x, y, [22, 22, 20], outer_cov);
+                blend_pixel(
+                    &mut rgba,
+                    SIZE,
+                    x,
+                    y,
+                    [78, 76, 68],
+                    outer_cov * rim_cov * 0.65,
+                );
             }
 
-            let is_border = x == 3 || x == 28 || y == 3 || y == 28;
-            let color = if checked {
-                if is_border {
-                    [16, 185, 129, 255]
-                } else {
-                    [6, 78, 59, 255]
+            // Inner aperture lines (two subtle document text bars)
+            let top_bar = sd_rounded_box(fx, fy, center - 2.0, center - 6.5, 8.0, 1.35, 1.0);
+            let bot_bar = sd_rounded_box(fx, fy, center - 3.5, center + 6.5, 6.5, 1.35, 1.0);
+            let line_cov = (0.6 - top_bar.min(bot_bar)).clamp(0.0, 1.0);
+            if line_cov > 0.0 {
+                blend_pixel(&mut rgba, SIZE, x, y, [182, 178, 168], line_cov * 0.85);
+            }
+
+            // Signature vermilion redaction bar in center (or animated sweep beam when scanning)
+            if let Some(t) = scan_t {
+                // Smooth sine-eased vertical sweep inside the seal aperture
+                let eased = 0.5 - 0.5 * (t * std::f32::consts::PI).cos();
+                let beam_y = 10.0 + eased * 24.0;
+                let dist_beam = (fy - beam_y).abs();
+                if (9.0..=35.0).contains(&fx) && dist_beam < 6.5 {
+                    let glow = (1.0 - dist_beam / 6.5).powi(2);
+                    blend_pixel(&mut rgba, SIZE, x, y, [229, 72, 43], glow * 0.45);
                 }
-            } else if is_border {
-                [56, 189, 248, 255]
+                let beam_d = sd_rounded_box(fx, fy, center, beam_y, 12.5, 1.5, 1.0);
+                let beam_cov = (0.7 - beam_d).clamp(0.0, 1.0);
+                blend_pixel(&mut rgba, SIZE, x, y, [242, 92, 62], beam_cov);
             } else {
-                [20, 24, 32, 255]
-            };
+                let bar_d = sd_rounded_box(fx, fy, center, center, 11.5, 3.0, 1.6);
+                let bar_cov = (0.7 - bar_d).clamp(0.0, 1.0);
+                blend_pixel(&mut rgba, SIZE, x, y, [229, 72, 43], bar_cov);
+            }
 
-            rgba[idx..idx + 4].copy_from_slice(&color);
-        }
-    }
-
-    if checked {
-        // Draw crisp white checkmark inside the emerald badge.
-        for step in 0..6 {
-            put_thick_px(&mut rgba, SIZE, 9 + step, 16 + step, [236, 253, 245, 255]);
-        }
-        for step in 0..10 {
-            put_thick_px(&mut rgba, SIZE, 14 + step, 21 - step, [236, 253, 245, 255]);
-        }
-    } else {
-        // Draw minimal horizontal "redaction bar" motif inside the dark badge.
-        for y in 12..20 {
-            for x in 8..24 {
-                let idx = (y * SIZE + x) * 4;
-                rgba[idx..idx + 4].copy_from_slice(&[56, 189, 248, 255]);
+            // Optional jade armed dot at top-right corner when Auto-Watch is enabled
+            if watching {
+                let dot_dist = ((fx - 34.5).powi(2) + (fy - 9.5).powi(2)).sqrt();
+                let halo_cov = (6.2 - dot_dist).clamp(0.0, 1.0);
+                if halo_cov > 0.0 {
+                    blend_pixel(&mut rgba, SIZE, x, y, [22, 22, 20], halo_cov);
+                }
+                let dot_cov = (4.3 - dot_dist).clamp(0.0, 1.0);
+                if dot_cov > 0.0 {
+                    blend_pixel(&mut rgba, SIZE, x, y, [46, 158, 107], dot_cov);
+                }
             }
         }
     }
@@ -234,15 +344,174 @@ fn build_tray_icon(checked: bool) -> Result<Icon, tray_icon::BadIcon> {
     Icon::from_rgba(rgba, SIZE as u32, SIZE as u32)
 }
 
-fn put_thick_px(rgba: &mut [u8], size: usize, cx: usize, cy: usize, color: [u8; 4]) {
-    for dy in 0..2 {
-        for dx in 0..2 {
-            let x = cx + dx;
-            let y = cy + dy;
-            if x < size && y < size {
-                let idx = (y * size + x) * 4;
-                rgba[idx..idx + 4].copy_from_slice(&color);
+/// Synthesizes a Retina 44×44 jade seal with a progressively drawn checkmark (`progress` in `0.0..=1.0`).
+fn build_success_seal_icon(progress: f32) -> Result<Icon, tray_icon::BadIcon> {
+    const SIZE: usize = 44;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    let center = (SIZE as f32) * 0.5;
+    let p = progress.clamp(0.0, 1.0);
+
+    // Checkmark geometry: (13, 22.5) -> (19.5, 29.0) -> (31.5, 15.5)
+    let seg1_t = (p / 0.42).clamp(0.0, 1.0);
+    let seg2_t = ((p - 0.38) / 0.62).clamp(0.0, 1.0);
+
+    let p0 = (13.0_f32, 22.5_f32);
+    let p1 = (19.5_f32, 29.0_f32);
+    let p2 = (31.5_f32, 15.5_f32);
+
+    let seg1_end = (p0.0 + (p1.0 - p0.0) * seg1_t, p0.1 + (p1.1 - p0.1) * seg1_t);
+    let seg2_end = (p1.0 + (p2.0 - p1.0) * seg2_t, p1.1 + (p2.1 - p1.1) * seg2_t);
+
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+
+            let outer_d = sd_rounded_box(fx, fy, center, center, 17.5, 17.5, 5.5);
+            let outer_cov = (0.7 - outer_d).clamp(0.0, 1.0);
+            if outer_cov > 0.0 {
+                blend_pixel(&mut rgba, SIZE, x, y, [22, 114, 74], outer_cov);
+                let rim_cov = (1.6 - outer_d.abs()).clamp(0.0, 1.0);
+                blend_pixel(
+                    &mut rgba,
+                    SIZE,
+                    x,
+                    y,
+                    [78, 204, 146],
+                    outer_cov * rim_cov * 0.7,
+                );
+            }
+
+            let mut d_check = f32::INFINITY;
+            if seg1_t > 0.0 {
+                d_check = d_check.min(sd_segment(fx, fy, p0.0, p0.1, seg1_end.0, seg1_end.1));
+            }
+            if seg2_t > 0.0 {
+                d_check = d_check.min(sd_segment(fx, fy, p1.0, p1.1, seg2_end.0, seg2_end.1));
+            }
+            let check_cov = (2.25 - d_check).clamp(0.0, 1.0);
+            blend_pixel(&mut rgba, SIZE, x, y, [246, 252, 249], check_cov);
+        }
+    }
+
+    Icon::from_rgba(rgba, SIZE as u32, SIZE as u32)
+}
+
+/// Synthesizes an anti-aliased macOS Dock squircle icon (`size` × `size` RGBA8)
+/// featuring the warm obsidian Kakusu tile and signature vermilion redaction bar.
+#[cfg(target_os = "macos")]
+fn render_dock_icon_png(size: usize) -> Option<Vec<u8>> {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let mut rgba = vec![0u8; size * size * 4];
+    let s = size as f32;
+    let center = s * 0.5;
+    let half = s * 0.41;
+    let radius = s * 0.19;
+
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+
+            // Soft drop shadow beneath the icon tile
+            let shadow_d = sd_rounded_box(fx, fy - s * 0.018, center, center, half, half, radius);
+            if shadow_d > 0.0 && shadow_d < s * 0.055 {
+                let falloff = (1.0 - shadow_d / (s * 0.055)).powi(2);
+                blend_pixel(&mut rgba, size, x, y, [0, 0, 0], falloff * 0.34);
+            }
+
+            // Warm obsidian icon body with subtle top-to-bottom depth gradient
+            let body_d = sd_rounded_box(fx, fy, center, center, half, half, radius);
+            let body_cov = (0.75 - body_d).clamp(0.0, 1.0);
+            if body_cov > 0.0 {
+                let v = ((fy - (center - half)) / (half * 2.0)).clamp(0.0, 1.0);
+                let base_r = (32.0 - v * 12.0).round() as u8;
+                let base_g = (31.0 - v * 12.0).round() as u8;
+                let base_b = (28.0 - v * 11.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [base_r, base_g, base_b], body_cov);
+
+                // Crisp architectural top/outer rim highlight
+                let rim_cov = (s * 0.012 - body_d.abs()).clamp(0.0, 1.0);
+                let rim_alpha = if v < 0.35 { 0.45 } else { 0.22 };
+                blend_pixel(
+                    &mut rgba,
+                    size,
+                    x,
+                    y,
+                    [98, 95, 86],
+                    body_cov * rim_cov * rim_alpha,
+                );
+            }
+
+            // Subtle top & bottom document text bars
+            let top_bar = sd_rounded_box(
+                fx,
+                fy,
+                center - s * 0.045,
+                center - s * 0.145,
+                s * 0.195,
+                s * 0.032,
+                s * 0.016,
+            );
+            let bot_bar = sd_rounded_box(
+                fx,
+                fy,
+                center - s * 0.085,
+                center + s * 0.145,
+                s * 0.155,
+                s * 0.032,
+                s * 0.016,
+            );
+            let doc_cov = (0.75 - top_bar.min(bot_bar)).clamp(0.0, 1.0);
+            if doc_cov > 0.0 {
+                blend_pixel(&mut rgba, size, x, y, [168, 164, 152], doc_cov * 0.85);
+            }
+
+            // Signature vermilion redaction bar across the center
+            let bar_d = sd_rounded_box(fx, fy, center, center, s * 0.275, s * 0.068, s * 0.028);
+            let bar_cov = (0.75 - bar_d).clamp(0.0, 1.0);
+            if bar_cov > 0.0 {
+                let bar_v = ((fy - (center - s * 0.068)) / (s * 0.136)).clamp(0.0, 1.0);
+                let r = (238.0 - bar_v * 18.0).round() as u8;
+                let g = (84.0 - bar_v * 16.0).round() as u8;
+                let b = (52.0 - bar_v * 12.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [r, g, b], bar_cov);
             }
         }
+    }
+
+    let mut png = Vec::new();
+    let encoder = PngEncoder::new(&mut png);
+    encoder
+        .write_image(&rgba, size as u32, size as u32, ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(png)
+}
+
+/// Applies the custom Kakusu icon to the macOS Dock & Cmd+Tab switcher at runtime
+/// (so even bare `cargo run -p kakusu-app` launches show the custom icon instead of `exec`).
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn set_macos_dock_icon() {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{MainThreadMarker, NSData};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(png_bytes) = render_dock_icon_png(256) else {
+        return;
+    };
+    let data = NSData::with_bytes(&png_bytes);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: Called on the main thread (verified by `MainThreadMarker`) with a valid `NSImage`.
+    unsafe {
+        app.setApplicationIconImage(Some(&image));
     }
 }

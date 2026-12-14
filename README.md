@@ -40,6 +40,24 @@ Take screenshot  →  Cmd/Ctrl+V into Kakusu  →  secrets auto-detected  →  E
 
 ## Install
 
+### Quick install (macOS, Linux, Windows — SHA-256 verified)
+
+**macOS (Apple Silicon & Intel) and Linux (x86_64):**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
+```
+
+- On macOS, installs the `kakusu` CLI to `~/.local/bin` and **`Kakusu.app`** (with custom icon) into `/Applications/Kakusu.app`.
+- On Linux, installs `kakusu` and `kakusu-app` to `~/.local/bin` plus a desktop launcher entry.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.2.0` to pin a specific tag.
+
+**Windows (PowerShell, x86_64):**
+
+```powershell
+irm https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.ps1 | iex
+```
+
 ### Try it in your browser (zero install, 100% client-side WASM)
 
 Kakusu's pure-Rust core (`kakusu-core` + `ocrs`/`rten` + `rqrr`) compiles directly to WebAssembly and runs inside a local Web Worker with zero uploads:
@@ -53,9 +71,9 @@ Kakusu's pure-Rust core (`kakusu-core` + `ocrs`/`rten` + `rqrr`) compiles direct
   python3 -m http.server -d web 8080
   ```
 
-### Pre-built binaries (macOS, Linux, Windows)
+### Pre-built binaries (manual download)
 
-Download the latest release archive (`kakusu` + `kakusu-app`, models embedded) from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases) and verify against `SHA256SUMS.txt`.
+Download the latest release archive (`kakusu` + `kakusu-app` + macOS `Kakusu.app`, models embedded) directly from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases) and verify against `SHA256SUMS.txt`.
 
 ### Build from source (Rust 1.100.1+)
 
@@ -66,8 +84,9 @@ cd Kakusu
 # Download SHA-256 pinned OCR models once (verified offline at compile time)
 cargo xtask fetch-models
 
-# Run the GPUI desktop app
+# Run the GPUI desktop app (or build a native macOS Kakusu.app bundle)
 cargo run --release -p kakusu-app
+cargo xtask bundle-macos --release && open target/Kakusu.app
 
 # Or install the CLI binary
 cargo install --path crates/kakusu-cli --locked
@@ -99,7 +118,7 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `⌘S` / `Ctrl+S` | Save clean metadata-free PNG to disk |
 | `⌘O` / `Ctrl+O` | Open image file |
 | `⌘⇧6` / `Ctrl+Shift+6` | Global hotkey screen capture → scan |
-| `Esc` | Reset & purge screenshot from memory (press again to quit) |
+| `Esc` | Clear screenshot from memory (press again to hide window to menu bar / Dock; `⌘Q` / `Ctrl+Q` quits) |
 
 **Auto-Watch mode (opt-in):** Click **`Auto-Watch: Off`** in the header (or the system tray menu). Whenever you take a screenshot to your clipboard, Kakusu automatically scans it in the background, replaces the clipboard with the clean redacted PNG if secrets are found, and flashes an emerald **✓** badge in the system tray.
 
@@ -244,7 +263,9 @@ Kakusu/
 │  ├─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
 │  └─ kakusu-wasm/      # WebAssembly bindings for the 100% in-browser try-it demo (`web/`)
 ├─ web/                 # Zero-dependency HTML/CSS/JS + Web Worker demo (GitHub Pages)
-├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, build-web
+├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, build-web, bundle-macos
+├─ install.sh           # One-line macOS/Linux installer with SHA-256 verification
+├─ install.ps1          # One-line Windows PowerShell installer with SHA-256 verification
 ├─ assets/demo/         # Synthetic before/after demo screenshots (clearly fake secrets only)
 ├─ docs/launch.md       # X / Show HN / r/rust launch kit
 └─ deny.toml            # Offline & license enforcement

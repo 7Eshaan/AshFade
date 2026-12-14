@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kakusu (隠す) — 100% Offline In-Browser Secret Redactor</title>
+  <title>Kakusu — Offline Screenshot Secret Redactor</title>
   <meta name="description" content="Automatically detect and irreversibly redact API keys, .env secrets, emails, IPs, and QR codes in screenshots. Runs 100% locally in WebAssembly — zero uploads." />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -11,64 +11,83 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-name">Kakusu</span>
-        <span class="brand-jp">隠す</span>
-        <span class="pill pill-offline" title="All OCR, detection, QR scanning, and redaction run locally inside your browser via WebAssembly. Open DevTools Network tab to verify zero uploads.">
-          <span class="dot"></span>
-          100% Local WASM · 0 Uploads
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="0.5" y="0.5" width="21" height="21" rx="4.5" fill="#181816" stroke="currentColor" stroke-opacity="0.22" />
+            <rect x="4" y="5.5" width="10" height="2" rx="1" fill="#9E9A90" />
+            <rect x="4" y="9.5" width="13.5" height="3.5" rx="1" fill="var(--accent)" />
+            <rect x="4" y="15" width="8" height="2" rx="1" fill="#9E9A90" />
+          </svg>
         </span>
+        <span class="brand-name">Kakusu</span>
+        <span id="engine-status" class="status-meta">Initializing WASM…</span>
+      </div>
+
+      <div id="mode-segmented" class="segmented hidden" role="tablist" aria-label="Canvas view mode">
+        <div class="seg-thumb" id="mode-thumb"></div>
+        <button class="seg-btn active" data-mode="redacted" type="button">Redacted</button>
+        <button class="seg-btn" data-mode="split" type="button">Split</button>
+        <button class="seg-btn" data-mode="original" type="button">Original</button>
       </div>
 
       <div class="topbar-actions">
-        <span id="engine-status" class="pill pill-status">Initializing WASM…</span>
-        <button id="btn-sample" class="btn btn-subtle" type="button" title="Load a synthetic terminal screenshot containing fake secrets">
-          Try sample
-        </button>
-        <button id="btn-open" class="btn btn-subtle" type="button" title="Open an image from disk">
-          Open image
-        </button>
-        <a class="btn btn-subtle" href="https://github.com/7Eshaan/Kakusu" target="_blank" rel="noopener noreferrer">
-          GitHub ↗
-        </a>
+        <button id="btn-sample" class="btn btn-subtle" type="button">Try sample</button>
+        <button id="btn-open" class="btn btn-subtle" type="button">Open image</button>
+        <button id="btn-theme" class="btn btn-subtle" type="button" aria-label="Toggle color theme">☀ Light</button>
+        <a class="btn btn-subtle" href="https://github.com/7Eshaan/Kakusu" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
         <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden />
       </div>
     </header>
 
     <main id="stage-host" class="stage-host">
-      <!-- Empty state -->
+      <!-- Empty Atelier Light Table -->
       <section id="empty-state" class="empty-state">
-        <div id="dropzone" class="dropzone" tabindex="0">
-          <div class="dropzone-icon" aria-hidden="true">⌘V</div>
-          <h1>Press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd> to paste a screenshot</h1>
-          <p class="subtitle">
-            Drop an image or paste directly from your clipboard. Kakusu finds API keys,
-            <code>.env</code> secrets, emails, IPs, cards, and QR codes — then irreversibly
-            destroys their pixels inside your browser.
-          </p>
-          <div class="empty-actions">
-            <button id="btn-empty-sample" class="btn btn-primary" type="button">
-              Try sample screenshot
-            </button>
-            <button id="btn-empty-open" class="btn btn-subtle" type="button">
-              Choose image file…
-            </button>
+        <div id="dropzone" class="hero-card" tabindex="0">
+          <div class="hero-body">
+            <div class="hero-meta">
+              <span>100% in-browser WASM · SHA-256 verified models · 0 uploads</span>
+              <span>Drop PNG / JPEG / WebP anywhere</span>
+            </div>
+            <h1>Paste a screenshot. Hide every secret.</h1>
+            <p class="subtitle">
+              Detects API keys, <code>.env</code> values, tokens, emails, IPs, cards, and QR codes locally —
+              then synthesizes replacements strictly from outside border pixels before copying back to your clipboard.
+            </p>
+            <div class="empty-actions">
+              <button id="btn-empty-sample" class="btn btn-primary" type="button">
+                Try sample screenshot
+              </button>
+              <button id="btn-empty-open" class="btn btn-subtle" type="button">
+                Open image file…
+              </button>
+              <span class="paste-cue">or press <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>V</kbd></span>
+            </div>
           </div>
-          <p class="verify-hint">
-            Privacy proof: once the SHA-256 pinned ONNX models load, disconnect your Wi-Fi or inspect
-            DevTools → Network — <strong>0 bytes leave your browser</strong>.
-          </p>
+
+          <div class="specimen" aria-hidden="true">
+            <div class="specimen-head">
+              <span>Specimen · Irreversible border-synthesized redaction</span>
+              <span>Keys preserved · Secrets destroyed</span>
+            </div>
+            <div class="specimen-line">
+              <span class="code-key">AWS_ACCESS_KEY_ID=</span>
+              <span class="spec-box spec-api"><span class="spec-tag">API KEY</span><span class="spec-bar w-lg"></span></span>
+            </div>
+            <div class="specimen-line">
+              <span class="code-key">DATABASE_URL=postgres://</span>
+              <span class="spec-box spec-env"><span class="spec-tag">SECRET</span><span class="spec-bar w-sm"></span></span>
+              <span class="code-key">@db.internal:5432</span>
+            </div>
+            <div class="specimen-line specimen-allow">
+              <span><span class="code-key">LOCAL_BIND=</span><span class="code-val">127.0.0.1</span></span>
+              <span class="allow-pill">Allowlisted</span>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- Active workspace -->
+      <!-- Active Workspace -->
       <section id="workspace" class="workspace hidden">
-        <div id="info-strip" class="info-strip">
-          <span id="hover-explanation" class="hover-explanation">
-            Click any box to toggle · Drag on image to add a manual region · Right-click manual box to remove · Press <kbd>B</kbd> for Before/After slider
-          </span>
-          <span id="scan-timing" class="scan-timing"></span>
-        </div>
-
         <div class="canvas-viewport">
           <div id="canvas-stage" class="canvas-stage">
             <canvas id="preview-canvas"></canvas>
@@ -77,49 +96,48 @@
             <div id="overlay-layer" class="overlay-layer"></div>
             <div id="manual-draft" class="manual-draft hidden"></div>
             <div id="split-divider" class="split-divider hidden" aria-label="Before and after comparison divider">
-              <div class="split-handle">⇆</div>
-              <span class="split-tag split-tag-before">BEFORE</span>
-              <span class="split-tag split-tag-after">AFTER</span>
+              <div class="split-handle">◂▸</div>
             </div>
+            <span id="stamp-before" class="corner-stamp stamp-left hidden">Original</span>
+            <span id="stamp-after" class="corner-stamp stamp-right hidden">Redacted</span>
           </div>
+        </div>
+
+        <div id="info-strip" class="info-strip">
+          <span id="hover-explanation" class="hover-explanation">
+            Hover any box to inspect · Click to toggle · Drag to redact manually · Press <kbd>B</kbd> for Split view
+          </span>
+          <span id="scan-timing" class="scan-timing"></span>
         </div>
       </section>
     </main>
 
     <footer id="bottom-bar" class="bottom-bar hidden">
       <div class="bar-left">
-        <span id="count-label" class="count-label">0 items hidden</span>
-        <div class="control-group">
-          <label for="select-style">Style</label>
-          <select id="select-style">
-            <option value="blur" selected>Blur</option>
-            <option value="pixelate">Pixelate</option>
-            <option value="solid">Solid</option>
-            <option value="label">Label</option>
-          </select>
+        <span class="status-count"><span class="dot"></span><span id="count-label">0 hidden</span></span>
+        <span class="bar-sep"></span>
+
+        <div id="style-segmented" class="segmented segmented-sm" role="tablist" aria-label="Redaction style">
+          <div class="seg-thumb" id="style-thumb"></div>
+          <button class="seg-btn active" data-style="blur" type="button">Blur</button>
+          <button class="seg-btn" data-style="pixelate" type="button">Pixelate</button>
+          <button class="seg-btn" data-style="solid" type="button">Solid</button>
+          <button class="seg-btn" data-style="label" type="button">Label</button>
         </div>
-        <div class="control-group">
-          <label for="select-preset">Preset</label>
-          <select id="select-preset">
-            <option value="balanced" selected>Balanced</option>
-            <option value="paranoid">Paranoid</option>
-            <option value="minimal">Minimal</option>
-          </select>
+
+        <div id="preset-segmented" class="segmented segmented-sm" role="tablist" aria-label="Detection preset">
+          <div class="seg-thumb" id="preset-thumb"></div>
+          <button class="seg-btn" data-preset="minimal" type="button">Minimal</button>
+          <button class="seg-btn active" data-preset="balanced" type="button">Balanced</button>
+          <button class="seg-btn" data-preset="paranoid" type="button">Paranoid</button>
         </div>
       </div>
 
       <div class="bar-right">
-        <button id="btn-compare" class="btn btn-subtle" type="button" title="Toggle draggable Before/After split slider (B)">
-          Before / After
-        </button>
-        <button id="btn-reset" class="btn btn-subtle" type="button" title="Clear image (Esc)">
-          Clear
-        </button>
-        <button id="btn-download" class="btn btn-subtle" type="button" title="Save metadata-free PNG (Ctrl/Cmd+S)">
-          Save PNG
-        </button>
+        <button id="btn-reset" class="btn btn-subtle" type="button" title="Clear screenshot (Esc)">Clear</button>
+        <button id="btn-download" class="btn btn-subtle" type="button" title="Save metadata-free PNG (Ctrl/Cmd+S)">Save PNG</button>
         <button id="btn-copy" class="btn btn-primary" type="button" title="Copy clean PNG to clipboard (Enter)">
-          Copy clean image ⏎
+          Copy clean image <span class="btn-key">⏎</span>
         </button>
       </div>
     </footer>

@@ -1,19 +1,35 @@
-// Main UI controller for the 100% client-side Kakusu WebAssembly demo.
+// Main UI controller for the 100% client-side Kakusu WebAssembly demo (Sumi Dark & Washi Light).
 
-const KIND_STYLES = {
-  api_key: { label: "API KEY", border: "#f59e0b", fill: "rgba(245, 158, 11, 0.16)", chipBg: "#451a03", chipText: "#fde68a" },
-  token: { label: "TOKEN", border: "#a855f7", fill: "rgba(168, 85, 247, 0.16)", chipBg: "#3b0764", chipText: "#e9d5ff" },
-  private_key: { label: "PRIVATE KEY", border: "#f43f5e", fill: "rgba(244, 63, 94, 0.18)", chipBg: "#4c0519", chipText: "#fecdd3" },
-  env_secret: { label: "SECRET", border: "#f97316", fill: "rgba(249, 115, 22, 0.16)", chipBg: "#431407", chipText: "#fed7aa" },
-  email: { label: "EMAIL", border: "#38bdf8", fill: "rgba(56, 189, 248, 0.16)", chipBg: "#082f49", chipText: "#bae6fd" },
-  network_address: { label: "IP / NET", border: "#10b981", fill: "rgba(16, 185, 129, 0.16)", chipBg: "#022c22", chipText: "#a7f3d0" },
-  phone: { label: "PHONE", border: "#38bdf8", fill: "rgba(56, 189, 248, 0.16)", chipBg: "#082f49", chipText: "#bae6fd" },
-  financial: { label: "CARD / IBAN", border: "#f43f5e", fill: "rgba(244, 63, 94, 0.18)", chipBg: "#4c0519", chipText: "#fecdd3" },
-  government_id: { label: "ID", border: "#f43f5e", fill: "rgba(244, 63, 94, 0.18)", chipBg: "#4c0519", chipText: "#fecdd3" },
-  host_path: { label: "PATH", border: "#94a3b8", fill: "rgba(148, 163, 184, 0.16)", chipBg: "#1e293b", chipText: "#e2e8f0" },
-  high_entropy: { label: "ENTROPY", border: "#94a3b8", fill: "rgba(148, 163, 184, 0.16)", chipBg: "#1e293b", chipText: "#e2e8f0" },
-  qr_code: { label: "QR CODE", border: "#d946ef", fill: "rgba(217, 70, 239, 0.18)", chipBg: "#4a044e", chipText: "#f5d0fe" },
-  manual: { label: "REDACTED", border: "#94a3b8", fill: "rgba(148, 163, 184, 0.16)", chipBg: "#1e293b", chipText: "#e2e8f0" },
+const KIND_STYLES_DARK = {
+  api_key: { label: "API KEY", border: "#e5482b", fill: "rgba(229, 72, 43, 0.16)", chipBg: "#3a140d", chipText: "#fdc9be" },
+  private_key: { label: "PRIVATE KEY", border: "#e5482b", fill: "rgba(229, 72, 43, 0.18)", chipBg: "#3a140d", chipText: "#fdc9be" },
+  token: { label: "TOKEN", border: "#d98a2b", fill: "rgba(217, 138, 43, 0.15)", chipBg: "#36220a", chipText: "#fde1b8" },
+  env_secret: { label: "SECRET", border: "#d98a2b", fill: "rgba(217, 138, 43, 0.15)", chipBg: "#36220a", chipText: "#fde1b8" },
+  financial: { label: "CARD / IBAN", border: "#d94362", fill: "rgba(217, 67, 98, 0.16)", chipBg: "#3a111b", chipText: "#fdc7d3" },
+  government_id: { label: "ID", border: "#d94362", fill: "rgba(217, 67, 98, 0.16)", chipBg: "#3a111b", chipText: "#fdc7d3" },
+  email: { label: "EMAIL", border: "#3d8bd6", fill: "rgba(61, 139, 214, 0.15)", chipBg: "#0f253b", chipText: "#c7e2fc" },
+  phone: { label: "PHONE", border: "#3d8bd6", fill: "rgba(61, 139, 214, 0.15)", chipBg: "#0f253b", chipText: "#c7e2fc" },
+  network_address: { label: "IP / NET", border: "#2e9e6b", fill: "rgba(46, 158, 107, 0.15)", chipBg: "#0d291c", chipText: "#b5edd1" },
+  qr_code: { label: "QR CODE", border: "#e05d44", fill: "rgba(224, 93, 68, 0.16)", chipBg: "#3b1811", chipText: "#fdd2c9" },
+  host_path: { label: "PATH", border: "#9a968b", fill: "rgba(154, 150, 139, 0.14)", chipBg: "#272622", chipText: "#e6e3da" },
+  high_entropy: { label: "ENTROPY", border: "#9a968b", fill: "rgba(154, 150, 139, 0.14)", chipBg: "#272622", chipText: "#e6e3da" },
+  manual: { label: "REDACTED", border: "#9a968b", fill: "rgba(154, 150, 139, 0.14)", chipBg: "#272622", chipText: "#e6e3da" },
+};
+
+const KIND_STYLES_LIGHT = {
+  api_key: { label: "API KEY", border: "#c93b20", fill: "rgba(201, 59, 32, 0.12)", chipBg: "#c93b20", chipText: "#faf9f5" },
+  private_key: { label: "PRIVATE KEY", border: "#c93b20", fill: "rgba(201, 59, 32, 0.14)", chipBg: "#c93b20", chipText: "#faf9f5" },
+  token: { label: "TOKEN", border: "#b86d14", fill: "rgba(184, 109, 20, 0.12)", chipBg: "#b86d14", chipText: "#faf9f5" },
+  env_secret: { label: "SECRET", border: "#b86d14", fill: "rgba(184, 109, 20, 0.12)", chipBg: "#b86d14", chipText: "#faf9f5" },
+  financial: { label: "CARD / IBAN", border: "#be2b4c", fill: "rgba(190, 43, 76, 0.12)", chipBg: "#be2b4c", chipText: "#faf9f5" },
+  government_id: { label: "ID", border: "#be2b4c", fill: "rgba(190, 43, 76, 0.12)", chipBg: "#be2b4c", chipText: "#faf9f5" },
+  email: { label: "EMAIL", border: "#1f6bb3", fill: "rgba(31, 107, 179, 0.12)", chipBg: "#1f6bb3", chipText: "#faf9f5" },
+  phone: { label: "PHONE", border: "#1f6bb3", fill: "rgba(31, 107, 179, 0.12)", chipBg: "#1f6bb3", chipText: "#faf9f5" },
+  network_address: { label: "IP / NET", border: "#1a7f52", fill: "rgba(26, 127, 82, 0.12)", chipBg: "#1a7f52", chipText: "#faf9f5" },
+  qr_code: { label: "QR CODE", border: "#c2432b", fill: "rgba(194, 67, 43, 0.12)", chipBg: "#c2432b", chipText: "#faf9f5" },
+  host_path: { label: "PATH", border: "#5c5950", fill: "rgba(92, 89, 80, 0.10)", chipBg: "#3d3b35", chipText: "#faf9f5" },
+  high_entropy: { label: "ENTROPY", border: "#5c5950", fill: "rgba(92, 89, 80, 0.10)", chipBg: "#3d3b35", chipText: "#faf9f5" },
+  manual: { label: "REDACTED", border: "#5c5950", fill: "rgba(92, 89, 80, 0.10)", chipBg: "#3d3b35", chipText: "#faf9f5" },
 };
 
 const els = {
@@ -27,12 +43,16 @@ const els = {
   btnEmptySample: document.getElementById("btn-empty-sample"),
   btnOpen: document.getElementById("btn-open"),
   btnEmptyOpen: document.getElementById("btn-empty-open"),
-  btnCompare: document.getElementById("btn-compare"),
+  btnTheme: document.getElementById("btn-theme"),
   btnReset: document.getElementById("btn-reset"),
   btnDownload: document.getElementById("btn-download"),
   btnCopy: document.getElementById("btn-copy"),
-  selectStyle: document.getElementById("select-style"),
-  selectPreset: document.getElementById("select-preset"),
+  modeSegmented: document.getElementById("mode-segmented"),
+  modeThumb: document.getElementById("mode-thumb"),
+  styleSegmented: document.getElementById("style-segmented"),
+  styleThumb: document.getElementById("style-thumb"),
+  presetSegmented: document.getElementById("preset-segmented"),
+  presetThumb: document.getElementById("preset-thumb"),
   countLabel: document.getElementById("count-label"),
   hoverExplanation: document.getElementById("hover-explanation"),
   scanTiming: document.getElementById("scan-timing"),
@@ -43,21 +63,23 @@ const els = {
   manualDraft: document.getElementById("manual-draft"),
   scanline: document.getElementById("scanline"),
   splitDivider: document.getElementById("split-divider"),
+  stampBefore: document.getElementById("stamp-before"),
+  stampAfter: document.getElementById("stamp-after"),
   toast: document.getElementById("toast"),
 };
 
 const state = {
+  theme: "dark",
   engineReady: false,
   pendingImageBlob: null,
   width: 0,
   height: 0,
   originalRgba: null,
   detections: [],
+  viewMode: "redacted",
   style: "blur",
   preset: "balanced",
-  compareMode: false,
   splitRatio: 0.5,
-  showBeforeHold: false,
   requestSeq: 0,
   activeScanId: 0,
   activeRedactId: 0,
@@ -77,19 +99,45 @@ function showToast(message, isError = false) {
   toastTimer = setTimeout(() => els.toast.classList.add("hidden"), 2400);
 }
 
+let copyConfirmTimer = null;
+function flashCopyButton() {
+  els.btnCopy.classList.add("copied");
+  els.btnCopy.textContent = "Copied ✓";
+  clearTimeout(copyConfirmTimer);
+  copyConfirmTimer = setTimeout(() => {
+    els.btnCopy.classList.remove("copied");
+    els.btnCopy.innerHTML = 'Copy clean image <span class="btn-key">⏎</span>';
+  }, 1800);
+}
+
+function positionThumb(container, thumb) {
+  const active = container.querySelector(".seg-btn.active");
+  if (!active || container.classList.contains("hidden")) return;
+  const x = active.offsetLeft - 3;
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${x}px)`;
+}
+
+function syncAllThumbs() {
+  requestAnimationFrame(() => {
+    positionThumb(els.modeSegmented, els.modeThumb);
+    positionThumb(els.styleSegmented, els.styleThumb);
+    positionThumb(els.presetSegmented, els.presetThumb);
+  });
+}
+
 function setDefaultHint() {
-  els.hoverExplanation.innerHTML = state.compareMode
-    ? "Drag the divider left/right to compare Before vs. After · Press <kbd>B</kbd> to return to boxes"
-    : "Click any box to toggle · Drag on image to add a manual region · Right-click manual box to remove · Press <kbd>B</kbd> for Before/After";
+  els.hoverExplanation.innerHTML =
+    state.viewMode === "split"
+      ? "Drag left or right across the screenshot to compare Before vs. After · Press <kbd>B</kbd> to return"
+      : "Hover any box to inspect · Click to toggle · Drag to redact manually · Press <kbd>B</kbd> for Split view";
 }
 
 function updateCountLabel() {
   const enabled = state.detections.filter((d) => d.enabled).length;
   const total = state.detections.length;
   els.countLabel.textContent =
-    enabled === total
-      ? `${enabled} item${enabled === 1 ? "" : "s"} hidden`
-      : `${enabled} of ${total} hidden`;
+    enabled === total ? `${enabled} hidden` : `${enabled} of ${total} hidden`;
 }
 
 function triggerScanline() {
@@ -100,12 +148,13 @@ function triggerScanline() {
 
 function renderOverlays() {
   els.overlayLayer.innerHTML = "";
-  if (state.compareMode || state.showBeforeHold || !state.width || !state.height) {
+  if (state.viewMode === "split" || !state.width || !state.height) {
     return;
   }
 
+  const palette = state.theme === "light" ? KIND_STYLES_LIGHT : KIND_STYLES_DARK;
   state.detections.forEach((det, idx) => {
-    const style = KIND_STYLES[det.kind] || KIND_STYLES.manual;
+    const style = palette[det.kind] || palette.manual;
     const box = document.createElement("div");
     box.className = `det-box${det.enabled ? "" : " disabled"}`;
     box.style.left = `${(det.rect.x / state.width) * 100}%`;
@@ -119,19 +168,19 @@ function renderOverlays() {
 
     const chip = document.createElement("span");
     chip.className = "det-chip";
-    chip.textContent = style.label;
+    chip.textContent = det.enabled ? style.label : "SKIPPED";
     box.appendChild(chip);
 
     box.addEventListener("mouseenter", () => {
       const hint =
         det.kind === "manual"
           ? det.enabled
-            ? "Click to skip · Right-click to delete"
-            : "Click to re-hide · Right-click to delete"
+            ? "Click to skip · Right-click to remove"
+            : "Click to hide · Right-click to remove"
           : det.enabled
           ? "Click to keep visible"
-          : "Click to re-hide";
-      els.hoverExplanation.textContent = `[${style.label}] ${det.reason} — ${hint}`;
+          : "Skipped · Click to re-hide";
+      els.hoverExplanation.textContent = `[${style.label}] ${det.reason} · ${hint}`;
     });
     box.addEventListener("mouseleave", setDefaultHint);
 
@@ -158,19 +207,30 @@ function renderOverlays() {
   });
 }
 
-function updateSplitView() {
-  const showCompare = state.compareMode || state.showBeforeHold;
-  els.beforeCanvas.classList.toggle("hidden", !showCompare);
-  els.splitDivider.classList.toggle("hidden", !state.compareMode);
-  els.btnCompare.classList.toggle("active", state.compareMode);
+function updateViewMode(mode) {
+  state.viewMode = mode;
+  els.modeSegmented.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === mode);
+  });
+  positionThumb(els.modeSegmented, els.modeThumb);
 
-  if (state.compareMode) {
-    const pct = Math.max(2, Math.min(98, state.splitRatio * 100));
+  const isSplit = mode === "split";
+  const isOriginal = mode === "original";
+  els.beforeCanvas.classList.toggle("hidden", !(isSplit || isOriginal));
+  els.splitDivider.classList.toggle("hidden", !isSplit);
+  els.stampBefore.classList.toggle("hidden", !isSplit);
+  els.stampAfter.classList.toggle("hidden", !isSplit);
+
+  if (isSplit) {
+    const pct = Math.max(3, Math.min(97, state.splitRatio * 100));
     els.beforeCanvas.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
     els.splitDivider.style.left = `${pct}%`;
-  } else if (state.showBeforeHold) {
+    els.canvasStage.style.cursor = "col-resize";
+  } else {
     els.beforeCanvas.style.clipPath = "inset(0 0 0 0)";
+    els.canvasStage.style.cursor = "crosshair";
   }
+
   renderOverlays();
   setDefaultHint();
 }
@@ -225,8 +285,6 @@ async function loadImageBlob(blob) {
   state.height = height;
   state.originalRgba = new Uint8Array(imgData.data.buffer.slice(0));
   state.detections = [];
-  state.compareMode = false;
-  state.showBeforeHold = false;
 
   drawImageData(els.beforeCanvas, state.originalRgba, width, height);
   drawImageData(els.previewCanvas, state.originalRgba, width, height);
@@ -234,9 +292,11 @@ async function loadImageBlob(blob) {
   els.emptyState.classList.add("hidden");
   els.workspace.classList.remove("hidden");
   els.bottomBar.classList.remove("hidden");
+  els.modeSegmented.classList.remove("hidden");
   els.scanTiming.textContent = "Scanning…";
-  updateSplitView();
+  updateViewMode("redacted");
   updateCountLabel();
+  syncAllThumbs();
   triggerScanline();
 
   const reqId = ++state.requestSeq;
@@ -290,12 +350,18 @@ function resetWorkspace() {
   state.detections = [];
   state.width = 0;
   state.height = 0;
-  state.compareMode = false;
-  state.showBeforeHold = false;
   els.overlayLayer.innerHTML = "";
   els.workspace.classList.add("hidden");
   els.bottomBar.classList.add("hidden");
+  els.modeSegmented.classList.add("hidden");
   els.emptyState.classList.remove("hidden");
+}
+
+function toggleTheme() {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", state.theme);
+  els.btnTheme.textContent = state.theme === "dark" ? "☀ Light" : "☾ Dark";
+  renderOverlays();
 }
 
 worker.onmessage = async (event) => {
@@ -304,7 +370,7 @@ worker.onmessage = async (event) => {
     els.engineStatus.textContent = msg.text;
   } else if (msg.type === "ready") {
     state.engineReady = true;
-    els.engineStatus.textContent = `Offline engine ready (${msg.elapsedMs} ms)`;
+    els.engineStatus.textContent = `Ready · ${msg.elapsedMs} ms`;
     els.engineStatus.classList.add("ready");
     if (state.pendingImageBlob) {
       const queued = state.pendingImageBlob;
@@ -314,7 +380,7 @@ worker.onmessage = async (event) => {
   } else if (msg.type === "scan_result") {
     if (msg.requestId !== state.activeScanId) return;
     state.detections = msg.detections;
-    els.scanTiming.textContent = `${state.width}×${state.height} · scanned in ${msg.elapsedMs} ms`;
+    els.scanTiming.textContent = `${state.width}×${state.height} · ${msg.elapsedMs} ms`;
     updateCountLabel();
     renderOverlays();
     requestRedactedPreview();
@@ -322,7 +388,7 @@ worker.onmessage = async (event) => {
     if (msg.requestId !== state.activeScanId) return;
     const manualBoxes = state.detections.filter((d) => d.kind === "manual");
     state.detections = [...msg.detections, ...manualBoxes];
-    els.scanTiming.textContent = `${state.width}×${state.height} · preset updated in ${msg.elapsedMs} ms`;
+    els.scanTiming.textContent = `${state.width}×${state.height} · ${msg.elapsedMs} ms`;
     updateCountLabel();
     renderOverlays();
     requestRedactedPreview();
@@ -335,18 +401,19 @@ worker.onmessage = async (event) => {
       try {
         if (navigator.clipboard && window.ClipboardItem) {
           await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-          showToast("Copied clean, metadata-free PNG to clipboard ✓");
+          flashCopyButton();
+          showToast("Copied clean PNG · metadata stripped");
         } else {
           triggerDownload(blob);
-          showToast("Clipboard image write unavailable — downloaded clean PNG instead ✓");
+          showToast("Clipboard image write unavailable — saved clean PNG instead");
         }
       } catch {
         triggerDownload(blob);
-        showToast("Clipboard permission denied — downloaded clean PNG instead ✓");
+        showToast("Clipboard permission denied — saved clean PNG instead");
       }
     } else {
       triggerDownload(blob);
-      showToast("Saved clean, metadata-free PNG ✓");
+      showToast("Saved clean PNG · metadata stripped");
     }
   } else if (msg.type === "error") {
     els.engineStatus.classList.add("error");
@@ -365,7 +432,41 @@ function triggerDownload(blob) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// Paste anywhere on the page
+// Segmented controls click wiring
+els.modeSegmented.addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn || !state.originalRgba) return;
+  updateViewMode(btn.dataset.mode);
+});
+
+els.styleSegmented.addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  state.style = btn.dataset.style;
+  els.styleSegmented.querySelectorAll(".seg-btn").forEach((b) => {
+    b.classList.toggle("active", b === btn);
+  });
+  positionThumb(els.styleSegmented, els.styleThumb);
+  requestRedactedPreview();
+});
+
+els.presetSegmented.addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  state.preset = btn.dataset.preset;
+  els.presetSegmented.querySelectorAll(".seg-btn").forEach((b) => {
+    b.classList.toggle("active", b === btn);
+  });
+  positionThumb(els.presetSegmented, els.presetThumb);
+  if (!state.originalRgba || !state.engineReady) return;
+  const reqId = ++state.requestSeq;
+  state.activeScanId = reqId;
+  worker.postMessage({ type: "rescan", requestId: reqId, preset: state.preset });
+});
+
+window.addEventListener("resize", syncAllThumbs);
+
+// Paste anywhere
 window.addEventListener("paste", async (e) => {
   const items = e.clipboardData?.items;
   if (!items) return;
@@ -398,11 +499,16 @@ window.addEventListener("drop", async (e) => {
   }
 });
 
-// Buttons & selects
+// Topbar & bottom bar buttons
 els.btnSample.addEventListener("click", loadSampleScreenshot);
 els.btnEmptySample.addEventListener("click", loadSampleScreenshot);
 els.btnOpen.addEventListener("click", () => els.fileInput.click());
 els.btnEmptyOpen.addEventListener("click", () => els.fileInput.click());
+els.btnTheme.addEventListener("click", toggleTheme);
+els.btnReset.addEventListener("click", resetWorkspace);
+els.btnCopy.addEventListener("click", () => requestExport("copy"));
+els.btnDownload.addEventListener("click", () => requestExport("download"));
+
 els.fileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (file) {
@@ -411,42 +517,19 @@ els.fileInput.addEventListener("change", async (e) => {
   }
 });
 
-els.selectStyle.addEventListener("change", (e) => {
-  state.style = e.target.value;
-  requestRedactedPreview();
-});
-
-els.selectPreset.addEventListener("change", (e) => {
-  state.preset = e.target.value;
-  if (!state.originalRgba || !state.engineReady) return;
-  const reqId = ++state.requestSeq;
-  state.activeScanId = reqId;
-  worker.postMessage({ type: "rescan", requestId: reqId, preset: state.preset });
-});
-
-els.btnCompare.addEventListener("click", () => {
-  state.compareMode = !state.compareMode;
-  updateSplitView();
-});
-
-els.btnReset.addEventListener("click", resetWorkspace);
-els.btnCopy.addEventListener("click", () => requestExport("copy"));
-els.btnDownload.addEventListener("click", () => requestExport("download"));
-
-// Manual region drawing & split slider dragging on the canvas stage
+// Manual drag redaction & Split slider dragging
 els.canvasStage.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !state.width || !state.height) return;
   const rect = els.canvasStage.getBoundingClientRect();
 
-  if (state.compareMode) {
+  if (state.viewMode === "split") {
     state.dragSplit = true;
     state.splitRatio = (e.clientX - rect.left) / rect.width;
-    updateSplitView();
+    updateViewMode("split");
     els.canvasStage.setPointerCapture(e.pointerId);
     return;
   }
 
-  // Ignore clicks starting on an existing detection box
   if (e.target.closest(".det-box")) return;
 
   state.dragDraw = {
@@ -462,8 +545,8 @@ els.canvasStage.addEventListener("pointerdown", (e) => {
 els.canvasStage.addEventListener("pointermove", (e) => {
   if (state.dragSplit) {
     const rect = els.canvasStage.getBoundingClientRect();
-    state.splitRatio = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width));
-    updateSplitView();
+    state.splitRatio = Math.max(0.03, Math.min(0.97, (e.clientX - rect.left) / rect.width));
+    updateViewMode("split");
     return;
   }
 
@@ -510,7 +593,7 @@ els.canvasStage.addEventListener("pointerup", () => {
     kind: "manual",
     confidence: "high",
     rect: { x, y, width, height },
-    reason: "Manual region added by user (right-click to remove)",
+    reason: "Manual region added by user",
     enabled: true,
   });
   updateCountLabel();
@@ -518,10 +601,10 @@ els.canvasStage.addEventListener("pointerup", () => {
   requestRedactedPreview();
 });
 
-// Keyboard shortcuts matching the native GPUI desktop app
+// Keyboard shortcuts matching the native GPUI app
 window.addEventListener("keydown", (e) => {
   if (!state.originalRgba) return;
-  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
 
   if (e.key === "Enter") {
     e.preventDefault();
@@ -531,12 +614,10 @@ window.addEventListener("keydown", (e) => {
     requestExport("download");
   } else if (e.key.toLowerCase() === "b") {
     e.preventDefault();
-    state.compareMode = !state.compareMode;
-    updateSplitView();
+    updateViewMode(state.viewMode === "split" ? "redacted" : "split");
   } else if (e.key === " ") {
     e.preventDefault();
-    state.showBeforeHold = !state.showBeforeHold;
-    updateSplitView();
+    updateViewMode(state.viewMode === "original" ? "redacted" : "original");
   } else if (e.key === "Escape") {
     e.preventDefault();
     resetWorkspace();

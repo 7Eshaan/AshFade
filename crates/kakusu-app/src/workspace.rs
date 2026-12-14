@@ -1,7 +1,11 @@
-//! Main GPUI view implementing the full Kakusu workspace:
-//! Paste / Drag-and-Drop / Open / Screen Capture / Auto-Watch -> background OCR ->
-//! scanline sweep, draggable Before/After split slider, hover explanations, click toggle,
-//! drag-to-add manual boxes, undo/redo -> Enter copy / Cmd+S save.
+//! Main GPUI view implementing the Kakusu workspace.
+//!
+//! Visual direction (Sumi Dark & Washi Light):
+//! - Integrated transparent macOS titlebar with draggable chrome and custom Hanko vermilion mark.
+//! - Critically-damped GPUI `SpringAnimation` indicators on Mode, Style, Preset, and Auto-Watch.
+//! - Atelier drafting-table dot grid on the canvas with an authentic live redaction specimen.
+//! - Smooth cubic ease-out laser scanline with staggered detection reveal and Retina menu bar
+//!   scanning / checkmark draw-in animations.
 
 use std::cell::Cell;
 use std::fs;
@@ -11,24 +15,44 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, ExternalPaths, FocusHandle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage, SharedString,
-    Task, Window, actions, canvas, div, img, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Bounds, Context, ExternalPaths, FocusHandle, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage,
+    SharedString, SpringAnimation, SpringConfig, Task, Window, WindowControlArea, actions, canvas,
+    div, ease_out_quint, fill, img, linear_color_stop, linear_gradient, point, prelude::*,
+    pulsating_between, px, size,
 };
 use image::RgbImage;
 use kakusu_core::{
     BBox, Confidence, Detection, OcrOutput, Preset, RedactionStyle, SecretKind, redact_in_place,
 };
 
+use crate::KakusuRuntime;
 use crate::capture;
 use crate::clipboard;
 use crate::config::AppConfig;
-use crate::desktop::{DesktopBridge, DesktopEvent};
+use crate::desktop::{DesktopBridge, TRAY_SUCCESS_FRAMES};
 use crate::history::History;
 use crate::theme::Palette;
 use crate::worker::{
     OcrEngineHandle, render_redacted_output, rgb_to_render_image, run_detectors_on_ocr,
 };
+
+/// Initial action triggered right after opening a [`KakusuWorkspace`] window.
+#[derive(Debug, Clone)]
+pub(crate) enum LaunchAction {
+    /// Start on the empty Atelier Light Table.
+    None,
+    /// Immediately paste and scan the current clipboard image.
+    Paste,
+    /// Immediately capture the primary display and scan it.
+    CaptureScreen,
+    /// Open and scan a specific image path from disk.
+    OpenFile(PathBuf),
+}
+
+/// Critically-damped spring (`zeta ≈ 1.0`, zero bounce/overshoot, settles in ~220 ms)
+/// matching Taste Skill motion physics for segmented thumbs and switches.
+const CRISP_SPRING: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
 
 #[allow(missing_docs)]
 pub(crate) mod app_actions {
@@ -63,8 +87,18 @@ enum ViewMode {
     Redacted,
     /// Draggable Before/After split-screen comparison slider.
     Split,
-    /// Unredacted original screenshot (Space toggle).
+    /// Unredacted original screenshot (`Space` toggle).
     Original,
+}
+
+impl ViewMode {
+    const fn index(self) -> usize {
+        match self {
+            Self::Redacted => 0,
+            Self::Split => 1,
+            Self::Original => 2,
+        }
+    }
 }
 
 /// Active screenshot session kept strictly in memory (zero disk writes unless user saves).
@@ -78,10 +112,11 @@ struct LoadedImage {
     scan_ms: Option<u128>,
 }
 
-/// Ephemeral feedback banner (e.g. `"Copied ✓"` or `"Auto-cleaned ✓"`).
+/// Ephemeral feedback toast banner.
 struct Toast {
     message: SharedString,
     is_error: bool,
+    generation: u64,
 }
 
 /// Active left-drag manual selection in window pixel coordinates.
@@ -109,6 +144,8 @@ pub(crate) struct KakusuWorkspace {
     show_scan_spinner: bool,
     scan_anim_progress: Option<f32>,
     scan_generation: u64,
+    copied_confirm: bool,
+    toast_generation: u64,
     last_watch_seen_hash: Option<u64>,
     last_watch_written_hash: Option<u64>,
     toast: Option<Toast>,
@@ -116,34 +153,25 @@ pub(crate) struct KakusuWorkspace {
     spinner_task: Option<Task<()>>,
     anim_task: Option<Task<()>>,
     toast_task: Option<Task<()>>,
-    tray_flash_task: Option<Task<()>>,
-    _desktop_poll_task: Task<()>,
+    copy_confirm_task: Option<Task<()>>,
+    tray_anim_task: Option<Task<()>>,
     _watch_task: Task<()>,
 }
 
 impl KakusuWorkspace {
-    /// Creates the workspace, loads TOML config, warms OCR in background, and starts
-    /// non-blocking tray/hotkey + opt-in Auto-Watch loops.
+    /// Creates the workspace using the app-wide shared OCR engine and desktop bridge,
+    /// loads TOML config, and starts the windowed Auto-Watch listener.
     pub(crate) fn new(
         focus_handle: FocusHandle,
         desktop: Rc<DesktopBridge>,
-        auto_paste: bool,
-        initial_file: Option<PathBuf>,
+        engine: OcrEngineHandle,
+        launch_action: LaunchAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let engine = OcrEngineHandle::default();
         let config = AppConfig::load();
+        desktop.set_resting_icon(config.auto_watch);
 
-        // Warm the neural OCR engine off the UI thread so the first paste feels instant.
-        let warm_engine = engine.clone();
-        cx.background_executor()
-            .spawn(async move {
-                warm_engine.warm();
-            })
-            .detach();
-
-        let desktop_poll_task = Self::spawn_desktop_event_loop(window, cx);
         let watch_task = Self::spawn_auto_watch_loop(window, cx);
 
         let mut workspace = Self {
@@ -162,61 +190,31 @@ impl KakusuWorkspace {
             show_scan_spinner: false,
             scan_anim_progress: None,
             scan_generation: 0,
-            last_watch_seen_hash: None,
-            last_watch_written_hash: None,
+            copied_confirm: false,
+            toast_generation: 0,
+            last_watch_seen_hash: cx.global::<KakusuRuntime>().last_watch_seen_hash,
+            last_watch_written_hash: cx.global::<KakusuRuntime>().last_watch_written_hash,
             toast: None,
             scan_task: None,
             spinner_task: None,
             anim_task: None,
             toast_task: None,
-            tray_flash_task: None,
-            _desktop_poll_task: desktop_poll_task,
+            copy_confirm_task: None,
+            tray_anim_task: None,
             _watch_task: watch_task,
         };
 
-        if let Some(path) = initial_file {
-            match clipboard::load_image_file(&path) {
+        match launch_action {
+            LaunchAction::None => {}
+            LaunchAction::Paste => workspace.handle_paste(window, cx),
+            LaunchAction::CaptureScreen => workspace.handle_capture_screen(window, cx),
+            LaunchAction::OpenFile(path) => match clipboard::load_image_file(&path) {
                 Ok(rgb) => workspace.load_image(rgb, false, window, cx),
                 Err(err) => workspace.show_toast(format!("Open failed: {err}"), true, window, cx),
-            }
-        } else if auto_paste {
-            workspace.handle_paste(window, cx);
+            },
         }
 
         workspace
-    }
-
-    fn spawn_desktop_event_loop(window: &Window, cx: &Context<Self>) -> Task<()> {
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
-                let ok = this.update_in(cx, |view, window, cx| {
-                    let events = view.desktop.poll_events();
-                    for ev in events {
-                        match ev {
-                            DesktopEvent::ShowWindow => {
-                                cx.activate(true);
-                                window.activate_window();
-                            }
-                            DesktopEvent::CaptureScreen => {
-                                cx.activate(true);
-                                window.activate_window();
-                                view.handle_capture_screen(window, cx);
-                            }
-                            DesktopEvent::ToggleAutoWatch => {
-                                view.handle_toggle_auto_watch(window, cx);
-                            }
-                            DesktopEvent::Quit => cx.quit(),
-                        }
-                    }
-                });
-                if ok.is_err() {
-                    break;
-                }
-            }
-        })
     }
 
     fn spawn_auto_watch_loop(window: &Window, cx: &Context<Self>) -> Task<()> {
@@ -247,6 +245,7 @@ impl KakusuWorkspace {
             return;
         }
         self.last_watch_seen_hash = Some(fp);
+        cx.global_mut::<KakusuRuntime>().last_watch_seen_hash = Some(fp);
         tracing::info!(
             width = rgb.width(),
             height = rgb.height(),
@@ -263,45 +262,28 @@ impl KakusuWorkspace {
         }
     }
 
-    const fn style_label(style: RedactionStyle) -> &'static str {
+    const fn style_index(style: RedactionStyle) -> usize {
         match style {
-            RedactionStyle::Blur => "Blur",
-            RedactionStyle::Pixelate => "Pixelate",
-            RedactionStyle::Solid => "Solid",
-            RedactionStyle::Label => "Label",
+            RedactionStyle::Blur => 0,
+            RedactionStyle::Pixelate => 1,
+            RedactionStyle::Solid => 2,
+            RedactionStyle::Label => 3,
         }
     }
 
-    const fn next_style(style: RedactionStyle) -> RedactionStyle {
-        match style {
-            RedactionStyle::Blur => RedactionStyle::Pixelate,
-            RedactionStyle::Pixelate => RedactionStyle::Solid,
-            RedactionStyle::Solid => RedactionStyle::Label,
-            RedactionStyle::Label => RedactionStyle::Blur,
-        }
-    }
-
-    const fn preset_label(preset: Preset) -> &'static str {
+    const fn preset_index(preset: Preset) -> usize {
         match preset {
-            Preset::Minimal => "Minimal",
-            Preset::Balanced => "Balanced",
-            Preset::Paranoid => "Paranoid",
-        }
-    }
-
-    const fn next_preset(preset: Preset) -> Preset {
-        match preset {
-            Preset::Balanced => Preset::Paranoid,
-            Preset::Paranoid => Preset::Minimal,
-            Preset::Minimal => Preset::Balanced,
+            Preset::Minimal => 0,
+            Preset::Balanced => 1,
+            Preset::Paranoid => 2,
         }
     }
 
     const fn confidence_label(confidence: Confidence) -> &'static str {
         match confidence {
-            Confidence::High => "HIGH",
-            Confidence::Medium => "MEDIUM",
-            Confidence::Low => "LOW",
+            Confidence::High => "High",
+            Confidence::Medium => "Medium",
+            Confidence::Low => "Low",
         }
     }
 
@@ -323,7 +305,7 @@ impl KakusuWorkspace {
         }
     }
 
-    fn handle_capture_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn handle_capture_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_toast("Capturing display…", false, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let captured = cx
@@ -425,8 +407,9 @@ impl KakusuWorkspace {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("image.png");
+                    view.play_tray_success_animation(window, cx);
                     view.show_toast(
-                        format!("Saved ✓ ({name}, metadata stripped)"),
+                        format!("Saved {name} · metadata stripped"),
                         false,
                         window,
                         cx,
@@ -469,12 +452,19 @@ impl KakusuWorkspace {
         self.is_scanning = true;
         self.show_scan_spinner = false;
         self.scan_anim_progress = None;
+        self.copied_confirm = false;
         self.toast = None;
         cx.notify();
 
+        self.start_tray_scan_animation(generation, window, cx);
+        self.spawn_scan_spinner(generation, window, cx);
+        self.spawn_background_scan(original, generation, from_auto_watch, window, cx);
+    }
+
+    fn spawn_scan_spinner(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
         let spinner_task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(300))
+                .timer(Duration::from_millis(260))
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.is_scanning && view.scan_generation == generation {
@@ -484,7 +474,16 @@ impl KakusuWorkspace {
             });
         });
         self.spinner_task = Some(spinner_task);
+    }
 
+    fn spawn_background_scan(
+        &mut self,
+        original: Arc<RgbImage>,
+        generation: u64,
+        from_auto_watch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let engine = self.engine.clone();
         let preset = self.config.preset;
         let style = self.config.style;
@@ -519,6 +518,8 @@ impl KakusuWorkspace {
                 view.is_scanning = false;
                 view.show_scan_spinner = false;
                 view.spinner_task = None;
+                view.tray_anim_task = None;
+                view.desktop.set_resting_icon(view.config.auto_watch);
 
                 match scan_outcome {
                     Ok((scan, redacted_render)) => {
@@ -532,15 +533,15 @@ impl KakusuWorkspace {
                             session.history.clear();
                             session.scan_ms = Some(scan.elapsed_ms);
                         }
-                        if view.config.scan_animation {
+                        if view.config.scan_animation && !cx.reduce_motion() {
                             view.trigger_scanline_sweep(window, cx);
                         }
                         if from_auto_watch {
                             if found_any {
-                                view.copy_clean_with_prefix("Auto-cleaned ✓", true, window, cx);
+                                view.copy_clean_with_prefix("Auto-cleaned", true, window, cx);
                             }
                         } else if view.config.auto_copy {
-                            view.copy_clean_with_prefix("Auto-copied ✓", false, window, cx);
+                            view.copy_clean_with_prefix("Auto-copied", true, window, cx);
                         }
                     }
                     Err(err) => {
@@ -554,21 +555,83 @@ impl KakusuWorkspace {
         self.scan_task = Some(scan_task);
     }
 
-    /// Plays a crisp 360 ms horizontal scanline sweep when detections appear, then stops cleanly.
+    /// Animates the Retina menu bar icon with a smooth vermilion laser sweep while OCR runs.
+    fn start_tray_scan_animation(
+        &mut self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut frame = 0usize;
+            loop {
+                let keep_going = this
+                    .update(cx, |view, _| {
+                        if !view.is_scanning || view.scan_generation != generation {
+                            return false;
+                        }
+                        view.desktop.set_scan_frame(frame);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+                frame = frame.wrapping_add(1);
+                cx.background_executor()
+                    .timer(Duration::from_millis(65))
+                    .await;
+            }
+        });
+        self.tray_anim_task = Some(task);
+    }
+
+    /// Plays the 6-frame Retina jade checkmark draw-in animation in the menu bar, holds briefly,
+    /// then smoothly restores the resting idle / Auto-Watch armed icon.
+    fn play_tray_success_animation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            for frame in 0..TRAY_SUCCESS_FRAMES {
+                let ok = this.update(cx, |view, _| {
+                    view.desktop.set_success_frame(frame);
+                });
+                if ok.is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(48))
+                    .await;
+            }
+
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+
+            let _ = this.update(cx, |view, _| {
+                if !view.is_scanning {
+                    view.desktop.set_resting_icon(view.config.auto_watch);
+                }
+            });
+        });
+        self.tray_anim_task = Some(task);
+    }
+
+    /// Plays a 420 ms cubic ease-out vermilion scanline sweep that progressively reveals boxes.
     fn trigger_scanline_sweep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scan_anim_progress = Some(0.0);
         let started = Instant::now();
-        let duration = Duration::from_millis(360);
+        let duration = Duration::from_millis(420);
 
         let task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(16))
+                    .timer(Duration::from_millis(12))
                     .await;
-                let progress = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0);
-                let done = progress >= 1.0;
+                let linear = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0);
+                // Smooth ease-out cubic (`1 - (1 - t)^3`), zero overshoot
+                let eased = 1.0 - (1.0 - linear).powi(3);
+                let done = linear >= 1.0;
                 let updated = this.update(cx, |view, cx| {
-                    view.scan_anim_progress = if done { None } else { Some(progress) };
+                    view.scan_anim_progress = if done { None } else { Some(eased) };
                     cx.notify();
                 });
                 if done || updated.is_err() {
@@ -577,19 +640,6 @@ impl KakusuWorkspace {
             }
         });
         self.anim_task = Some(task);
-    }
-
-    fn flash_tray_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.desktop.set_check_badge(true);
-        let task = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(2500))
-                .await;
-            let _ = this.update(cx, |view, _| {
-                view.desktop.set_check_badge(false);
-            });
-        });
-        self.tray_flash_task = Some(task);
     }
 
     fn rebuild_redacted_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -606,13 +656,13 @@ impl KakusuWorkspace {
     }
 
     fn handle_copy_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.copy_clean_with_prefix("Copied ✓", false, window, cx);
+        self.copy_clean_with_prefix("Copied clean PNG", true, window, cx);
     }
 
     fn copy_clean_with_prefix(
         &mut self,
         prefix: &'static str,
-        flash_tray: bool,
+        animate_tray: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -629,16 +679,19 @@ impl KakusuWorkspace {
         match render_redacted_output(&session.original, &session.detections, self.config.style) {
             Ok((clean_rgb, clean_png)) => {
                 // Record the clean image fingerprint so Auto-Watch never re-scans its own output.
-                self.last_watch_written_hash = Some(clipboard::image_fingerprint(&clean_rgb));
+                let fp = clipboard::image_fingerprint(&clean_rgb);
+                self.last_watch_written_hash = Some(fp);
+                cx.global_mut::<KakusuRuntime>().last_watch_written_hash = Some(fp);
                 match clipboard::write_image(cx, &clean_rgb, &clean_png) {
                     Ok(()) => {
-                        if flash_tray {
-                            self.flash_tray_check(window, cx);
+                        if animate_tray {
+                            self.play_tray_success_animation(window, cx);
                         }
+                        self.trigger_copy_confirm(window, cx);
                         let msg = if enabled_count == 0 {
-                            format!("{prefix} (no secrets found)")
+                            format!("{prefix} · 0 secrets found")
                         } else {
-                            format!("{prefix} ({enabled_count} hidden, metadata stripped)")
+                            format!("{prefix} · {enabled_count} hidden · metadata stripped")
                         };
                         self.show_toast(msg, false, window, cx);
                     }
@@ -653,6 +706,22 @@ impl KakusuWorkspace {
                 self.show_toast(format!("PNG encode failed: {err}"), true, window, cx);
             }
         }
+    }
+
+    /// Morphs the primary Copy button into a jade `Copied ✓` confirmation for 1.8 s in place.
+    fn trigger_copy_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copied_confirm = true;
+        cx.notify();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.copied_confirm = false;
+                cx.notify();
+            });
+        });
+        self.copy_confirm_task = Some(task);
     }
 
     fn handle_toggle_detection(
@@ -709,14 +778,25 @@ impl KakusuWorkspace {
         }
     }
 
-    fn handle_cycle_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.style = Self::next_style(self.config.style);
+    fn handle_set_style(
+        &mut self,
+        style: RedactionStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.style == style {
+            return;
+        }
+        self.config.style = style;
         self.config.save();
         self.rebuild_redacted_preview(window, cx);
     }
 
-    fn handle_cycle_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.preset = Self::next_preset(self.config.preset);
+    fn handle_set_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.preset == preset {
+            return;
+        }
+        self.config.preset = preset;
         self.config.save();
         if let Some(session) = self.session.as_mut()
             && let Some(ocr) = session.ocr.as_ref()
@@ -748,52 +828,70 @@ impl KakusuWorkspace {
         }
     }
 
+    fn handle_set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if self.session.is_none() || self.view_mode == mode {
+            return;
+        }
+        self.view_mode = mode;
+        self.drag_selection = None;
+        self.dragging_split = false;
+        self.hovered_detection = None;
+        cx.notify();
+    }
+
     fn handle_toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.config.theme = self.config.theme.toggle();
         self.config.save();
         cx.notify();
     }
 
-    fn handle_toggle_auto_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn handle_toggle_auto_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config.auto_watch = !self.config.auto_watch;
         self.config.save();
+        if !self.is_scanning {
+            self.desktop.set_resting_icon(self.config.auto_watch);
+        }
         if self.config.auto_watch {
-            // Snapshot current clipboard so enabling Auto-Watch only acts on *new* screenshots.
             if let Ok(rgb) = clipboard::read_image(cx) {
-                self.last_watch_seen_hash = Some(clipboard::image_fingerprint(&rgb));
+                let fp = clipboard::image_fingerprint(&rgb);
+                self.last_watch_seen_hash = Some(fp);
+                cx.global_mut::<KakusuRuntime>().last_watch_seen_hash = Some(fp);
             }
             self.show_toast(
-                "Auto-Watch On — new clipboard screenshots will be cleaned automatically",
+                "Auto-Watch armed — new screenshots will be cleaned automatically",
                 false,
                 window,
                 cx,
             );
         } else {
-            self.show_toast("Auto-Watch Off", false, window, cx);
+            self.show_toast("Auto-Watch paused", false, window, cx);
         }
+        cx.notify();
     }
 
     fn handle_toggle_split(&mut self, cx: &mut Context<Self>) {
         if self.session.is_none() {
             return;
         }
-        self.view_mode = match self.view_mode {
-            ViewMode::Split => ViewMode::Redacted,
-            ViewMode::Redacted | ViewMode::Original => ViewMode::Split,
+        let next = if self.view_mode == ViewMode::Split {
+            ViewMode::Redacted
+        } else {
+            ViewMode::Split
         };
-        cx.notify();
+        self.handle_set_view_mode(next, cx);
     }
 
     fn handle_canvas_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if self.session.is_none() || self.is_scanning {
+        if self.session.is_none() {
             return;
         }
         if self.view_mode == ViewMode::Split {
             self.dragging_split = true;
-            self.update_split_from_x(event.position.x);
+            self.update_split_from_point(event.position);
             cx.notify();
             return;
         }
+
         self.drag_selection = Some(DragSelection {
             start: event.position,
             current: event.position,
@@ -803,23 +901,13 @@ impl KakusuWorkspace {
 
     fn handle_root_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.dragging_split {
-            if event.pressed_button == Some(MouseButton::Left) {
-                self.update_split_from_x(event.position.x);
-            } else {
-                self.dragging_split = false;
-            }
+            self.update_split_from_point(event.position);
             cx.notify();
             return;
         }
-
         if let Some(drag) = self.drag_selection.as_mut() {
-            if event.pressed_button == Some(MouseButton::Left) {
-                drag.current = event.position;
-                cx.notify();
-            } else {
-                self.drag_selection = None;
-                cx.notify();
-            }
+            drag.current = event.position;
+            cx.notify();
         }
     }
 
@@ -831,7 +919,7 @@ impl KakusuWorkspace {
     ) {
         if self.dragging_split {
             self.dragging_split = false;
-            self.update_split_from_x(event.position.x);
+            self.update_split_from_point(event.position);
             cx.notify();
             return;
         }
@@ -849,7 +937,7 @@ impl KakusuWorkspace {
                 kind: SecretKind::Manual,
                 confidence: Confidence::High,
                 rect,
-                reason: "Manual region added by user (right-click to remove)".into(),
+                reason: "Manual region added by user".into(),
                 enabled: true,
             });
             self.rebuild_redacted_preview(window, cx);
@@ -858,13 +946,11 @@ impl KakusuWorkspace {
         cx.notify();
     }
 
-    fn update_split_from_x(&mut self, mouse_x: Pixels) {
+    fn update_split_from_point(&mut self, pos: Point<Pixels>) {
         if let Some(bounds) = self.image_bounds.get() {
-            let bw = f32::from(bounds.size.width);
-            if bw > 1.0 {
-                let rel = (f32::from(mouse_x) - f32::from(bounds.origin.x)) / bw;
-                self.split_ratio = rel.clamp(0.04, 0.96);
-            }
+            let bw = f32::from(bounds.size.width).max(1.0);
+            let rel = (f32::from(pos.x) - f32::from(bounds.origin.x)) / bw;
+            self.split_ratio = rel.clamp(0.03, 0.97);
         }
     }
 
@@ -885,9 +971,13 @@ impl KakusuWorkspace {
         let y2 = (f32::from(drag.current.y) - oy).clamp(0.0, bh);
 
         let left = x1.min(x2);
-        let right = x1.max(x2);
         let top = y1.min(y2);
+        let right = x1.max(x2);
         let bottom = y1.max(y2);
+
+        if (right - left) < 6.0 || (bottom - top) < 6.0 {
+            return None;
+        }
 
         let img_w = session.original.width();
         let img_h = session.original.height();
@@ -919,18 +1009,22 @@ impl KakusuWorkspace {
             self.scan_task = None;
             self.spinner_task = None;
             self.anim_task = None;
+            self.tray_anim_task = None;
             self.is_scanning = false;
             self.show_scan_spinner = false;
             self.scan_anim_progress = None;
+            self.copied_confirm = false;
             self.view_mode = ViewMode::Redacted;
             self.hovered_detection = None;
             self.image_bounds.set(None);
             self.toast = None;
+            self.desktop.set_resting_icon(self.config.auto_watch);
             self.release_gpu_textures(window, cx);
             self.session = None;
             cx.notify();
         } else {
-            cx.quit();
+            // Dismiss window to menu bar / Dock (Cmd+Q or tray Quit exits the app).
+            window.remove_window();
         }
     }
 
@@ -950,9 +1044,11 @@ impl KakusuWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.toast_generation = self.toast_generation.wrapping_add(1);
         self.toast = Some(Toast {
             message: message.into(),
             is_error,
+            generation: self.toast_generation,
         });
         cx.notify();
 
@@ -970,117 +1066,303 @@ impl KakusuWorkspace {
 
     fn compute_fit_rect(img_w: u32, img_h: u32, window: &Window) -> (f32, f32, f32) {
         let vp = window.viewport_size();
-        let avail_w = (f32::from(vp.width) - 64.0).max(240.0);
-        let avail_h = (f32::from(vp.height) - 216.0).max(160.0);
+        let avail_w = (f32::from(vp.width) - 72.0).max(240.0);
+        let avail_h = (f32::from(vp.height) - 210.0).max(160.0);
         let iw = (img_w as f32).max(1.0);
         let ih = (img_h as f32).max(1.0);
         let scale = (avail_w / iw).min(avail_h / ih).min(2.0);
         (iw * scale, ih * scale, scale)
     }
 
-    fn render_header(&self, pal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode_pill = self.session.as_ref().map(|_| {
-            let (label, bg, border, fg) = match self.view_mode {
-                ViewMode::Original => (
-                    "ORIGINAL · Space to redact",
-                    pal.warn_bg,
-                    pal.warn_border,
-                    pal.warn_text,
-                ),
-                ViewMode::Split => (
-                    "BEFORE / AFTER SPLIT · Drag divider",
-                    pal.bg_elevated,
-                    pal.accent,
-                    pal.accent,
-                ),
-                ViewMode::Redacted => (
-                    "REDACTED · Space before/after · B split",
-                    pal.bg_elevated,
-                    pal.border_subtle,
-                    pal.text_secondary,
-                ),
-            };
-            div()
-                .px_2p5()
-                .py_1()
-                .rounded_md()
-                .bg(bg)
-                .border_1()
-                .border_color(border)
-                .text_xs()
-                .text_color(fg)
-                .child(label)
-        });
+    /// Paints a whisper-subtle architectural dot grid on the workspace canvas background.
+    fn render_dot_grid_backdrop(pal: &Palette) -> impl IntoElement {
+        let dot_color = pal.grid_dot;
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                let step = 28.0_f32;
+                let ox = f32::from(bounds.origin.x);
+                let oy = f32::from(bounds.origin.y);
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
 
-        let can_undo = self.session.as_ref().is_some_and(|s| s.history.can_undo());
-        let can_redo = self.session.as_ref().is_some_and(|s| s.history.can_redo());
+                let mut y = oy + 14.0;
+                while y < oy + h {
+                    let mut x = ox + 14.0;
+                    while x < ox + w {
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(x), px(y)), size(px(1.5), px(1.5))),
+                            dot_color,
+                        ));
+                        x += step;
+                    }
+                    y += step;
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
 
+    /// Signature geometric Kakusu redaction-shutter mark + clean architectural wordmark.
+    fn render_brand_mark(pal: &Palette) -> impl IntoElement {
         div()
             .flex()
             .items_center()
+            .gap_2p5()
+            .child(
+                div()
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .rounded(px(5.0))
+                    .bg(gpui::rgb(0x0018_1816))
+                    .border_1()
+                    .border_color(pal.border_strong)
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .justify_center()
+                    .px(px(4.0))
+                    .gap(px(2.5))
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(gpui::rgb(0x009e_9a90)),
+                    )
+                    .child(div().w(px(12.0)).h(px(3.5)).rounded(px(1.0)).bg(pal.accent))
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(gpui::rgb(0x009e_9a90)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(14.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.text_primary)
+                    .child("Kakusu"),
+            )
+    }
+
+    /// Spring-animated 3-segment View Mode switcher (`Redacted | Split | Original`).
+    fn render_mode_switcher(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        const SEG_W: f32 = 76.0;
+        const PAD: f32 = 3.0;
+        let active_idx = self.view_mode.index();
+        let target_x = PAD + (active_idx as f32) * SEG_W;
+        let total_w = PAD * 2.0 + SEG_W * 3.0;
+
+        let items = [
+            (ViewMode::Redacted, "Redacted"),
+            (ViewMode::Split, "Split"),
+            (ViewMode::Original, "Original"),
+        ];
+
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .w(px(total_w))
+            .h(px(30.0))
+            .p(px(PAD))
+            .rounded(px(6.0))
+            .bg(pal.bg_track)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(PAD))
+                    .h(px(22.0))
+                    .w(px(SEG_W))
+                    .rounded(px(4.0))
+                    .bg(pal.bg_elevated)
+                    .border_1()
+                    .border_color(pal.thumb_border)
+                    .shadow(pal.thumb_shadows())
+                    .with_spring(
+                        "view-mode-thumb",
+                        SpringAnimation::new(CRISP_SPRING).to(target_x),
+                        |el, x| el.left(px(x)),
+                    ),
+            )
+            .children(items.into_iter().map(|(mode, label)| {
+                let is_active = self.view_mode == mode;
+                div()
+                    .id(("view-mode-seg", mode.index()))
+                    .cursor_pointer()
+                    .relative()
+                    .w(px(SEG_W))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .font_weight(if is_active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::MEDIUM
+                    })
+                    .text_color(if is_active {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    })
+                    .hover(|s| s.text_color(pal.text_primary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.handle_set_view_mode(mode, cx);
+                    }))
+                    .child(label)
+            }))
+    }
+
+    /// Tactile spring-animated Auto-Watch toggle switch.
+    fn render_auto_watch_switch(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let active = self.config.auto_watch;
+        let knob_x = if active { 14.0_f32 } else { 2.0_f32 };
+
+        div()
+            .id("auto-watch-switch")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.handle_toggle_auto_watch(window, cx);
+            }))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .h(px(30.0))
+            .rounded(px(6.0))
+            .bg(if active { pal.jade_bg } else { pal.bg_elevated })
+            .hover(|s| s.bg(if active { pal.jade_bg } else { pal.bg_hover }))
+            .active(|s| s.bg(pal.bg_active))
+            .border_1()
+            .border_color(if active {
+                pal.jade_border
+            } else {
+                pal.border_subtle
+            })
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if active {
+                        pal.jade_text
+                    } else {
+                        pal.text_secondary
+                    })
+                    .child("Auto-Watch"),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(28.0))
+                    .h(px(16.0))
+                    .rounded_full()
+                    .bg(if active { pal.jade } else { pal.border_strong })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .rounded_full()
+                            .bg(pal.accent_text)
+                            .shadow(pal.thumb_shadows())
+                            .with_spring(
+                                "autowatch-knob-spring",
+                                SpringAnimation::new(CRISP_SPRING).to(knob_x),
+                                |el, x| el.left(px(x)),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_header(&self, pal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let can_undo = self.session.as_ref().is_some_and(|s| s.history.can_undo());
+        let can_redo = self.session.as_ref().is_some_and(|s| s.history.can_redo());
+        let left_pad = if cfg!(target_os = "macos") {
+            px(86.0)
+        } else {
+            px(20.0)
+        };
+
+        div()
+            .window_control_area(WindowControlArea::Drag)
+            .flex()
+            .items_center()
             .justify_between()
-            .px_6()
-            .py_3()
+            .h(px(52.0))
+            .pl(left_pad)
+            .pr(px(18.0))
+            .bg(pal.bg_chrome)
             .border_b_1()
             .border_color(pal.border_subtle)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("隠す  Kakusu"),
-                    )
-                    .when_some(mode_pill, gpui::ParentElement::child),
+                    .gap_4()
+                    .child(Self::render_brand_mark(pal))
+                    .when(self.show_scan_spinner, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(4.0))
+                                .bg(pal.accent_fill)
+                                .border_1()
+                                .border_color(pal.accent_border)
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.accent)
+                                .child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(pal.accent)
+                                        .with_animation(
+                                            "scan-dot-pulse",
+                                            Animation::new(Duration::from_millis(900))
+                                                .repeat()
+                                                .with_easing(pulsating_between(0.35, 1.0)),
+                                            gpui::Styled::opacity,
+                                        ),
+                                )
+                                .child("Scanning locally…"),
+                        )
+                    }),
             )
+            .when(self.session.is_some(), |this| {
+                this.child(self.render_mode_switcher(pal, cx))
+            })
             .child(self.render_header_controls(pal, can_undo, can_redo, cx))
     }
 
-    fn render_session_header_buttons(
-        &self,
+    fn render_undo_redo_pair(
         pal: &Palette,
         can_undo: bool,
         can_redo: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let split_active = self.view_mode == ViewMode::Split;
         div()
             .flex()
             .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .id("split-toggle-btn")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.handle_toggle_split(cx);
-                    }))
-                    .px_2p5()
-                    .py_1()
-                    .rounded_md()
-                    .bg(if split_active {
-                        pal.accent_fill
-                    } else {
-                        pal.bg_elevated
-                    })
-                    .hover(|s| s.bg(pal.bg_hover))
-                    .border_1()
-                    .border_color(if split_active {
-                        pal.accent
-                    } else {
-                        pal.border_subtle
-                    })
-                    .text_xs()
-                    .text_color(if split_active {
-                        pal.accent
-                    } else {
-                        pal.text_secondary
-                    })
-                    .child("◧ Split (B)"),
-            )
+            .h(px(30.0))
+            .rounded(px(6.0))
+            .bg(pal.bg_elevated)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .overflow_hidden()
             .child(
                 div()
                     .id("undo-btn")
@@ -1088,13 +1370,13 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.handle_undo(window, cx);
                     }))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(pal.bg_elevated)
+                    .w(px(28.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
-                    .border_1()
-                    .border_color(pal.border_subtle)
+                    .active(|s| s.bg(pal.bg_active))
                     .text_xs()
                     .text_color(if can_undo {
                         pal.text_primary
@@ -1103,6 +1385,7 @@ impl KakusuWorkspace {
                     })
                     .child("↶"),
             )
+            .child(div().w(px(1.0)).h(px(14.0)).bg(pal.border_subtle))
             .child(
                 div()
                     .id("redo-btn")
@@ -1110,13 +1393,13 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.handle_redo(window, cx);
                     }))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(pal.bg_elevated)
+                    .w(px(28.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
-                    .border_1()
-                    .border_color(pal.border_subtle)
+                    .active(|s| s.bg(pal.bg_active))
                     .text_xs()
                     .text_color(if can_redo {
                         pal.text_primary
@@ -1127,68 +1410,19 @@ impl KakusuWorkspace {
             )
     }
 
-    fn render_auto_watch_button(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .id("auto-watch-btn")
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.handle_toggle_auto_watch(window, cx);
-            }))
-            .px_2p5()
-            .py_1()
-            .rounded_md()
-            .bg(if self.config.auto_watch {
-                pal.offline_badge_bg
-            } else {
-                pal.bg_elevated
-            })
-            .hover(|s| s.bg(pal.bg_hover))
-            .border_1()
-            .border_color(if self.config.auto_watch {
-                pal.offline_badge_border
-            } else {
-                pal.border_subtle
-            })
-            .text_xs()
-            .text_color(if self.config.auto_watch {
-                pal.offline_badge_text
-            } else {
-                pal.text_secondary
-            })
-            .child(if self.config.auto_watch {
-                "Auto-Watch: On"
-            } else {
-                "Auto-Watch: Off"
-            })
-    }
-
     fn render_header_controls(
         &self,
         pal: &Palette,
         can_undo: bool,
         can_redo: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
         div()
             .flex()
             .items_center()
             .gap_2()
-            .when(self.show_scan_spinner, |this| {
-                this.child(
-                    div()
-                        .px_2p5()
-                        .py_1()
-                        .rounded_full()
-                        .bg(pal.bg_elevated)
-                        .border_1()
-                        .border_color(pal.accent)
-                        .text_xs()
-                        .text_color(pal.accent)
-                        .child("Scanning locally…"),
-                )
-            })
             .when(self.session.is_some(), |this| {
-                this.child(self.render_session_header_buttons(pal, can_undo, can_redo, cx))
+                this.child(Self::render_undo_redo_pair(pal, can_undo, can_redo, cx))
             })
             .child(
                 div()
@@ -1197,21 +1431,29 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.handle_capture_screen(window, cx);
                     }))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
                     .px_2p5()
-                    .py_1()
-                    .rounded_md()
+                    .h(px(30.0))
+                    .rounded(px(6.0))
                     .bg(pal.bg_elevated)
-                    .hover(|s| s.bg(pal.bg_hover))
+                    .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
+                    .active(|s| s.bg(pal.bg_active))
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .text_xs()
-                    .text_color(pal.text_secondary)
-                    .child(format!(
-                        "Capture ({})",
-                        DesktopBridge::capture_hotkey_label()
-                    )),
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(pal.text_primary)
+                    .child("Capture")
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(pal.text_muted)
+                            .child(DesktopBridge::capture_hotkey_label()),
+                    ),
             )
-            .child(self.render_auto_watch_button(pal, cx))
+            .child(self.render_auto_watch_switch(pal, cx))
             .child(
                 div()
                     .id("theme-toggle-btn")
@@ -1219,174 +1461,343 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.handle_toggle_theme(cx);
                     }))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .px_2p5()
-                    .py_1()
-                    .rounded_md()
+                    .h(px(30.0))
+                    .rounded(px(6.0))
                     .bg(pal.bg_elevated)
-                    .hover(|s| s.bg(pal.bg_hover))
+                    .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
+                    .active(|s| s.bg(pal.bg_active))
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .text_xs()
-                    .text_color(pal.text_secondary)
-                    .child(self.config.theme.button_label()),
-            )
-            .child(
-                div()
-                    .px_2p5()
-                    .py_1()
-                    .rounded_full()
-                    .bg(pal.offline_badge_bg)
-                    .border_1()
-                    .border_color(pal.offline_badge_border)
-                    .text_xs()
+                    .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(pal.offline_badge_text)
-                    .child("● OFFLINE"),
+                    .text_color(pal.text_secondary)
+                    .child(self.config.theme.switch_glyph())
+                    .child(self.config.theme.switch_label()),
             )
     }
 
-    fn render_sample_chips(pal: &Palette) -> impl IntoElement {
-        let sample_chips = [
-            SecretKind::ApiKey,
-            SecretKind::Token,
-            SecretKind::Email,
-            SecretKind::NetworkAddress,
-            SecretKind::EnvSecret,
-        ];
+    fn render_specimen_pill(
+        pal: &Palette,
+        kind: SecretKind,
+        label: &'static str,
+        bar_width: f32,
+    ) -> impl IntoElement {
+        let (border, fill_color, badge_bg, badge_text) = pal.kind_colors(kind);
         div()
+            .px_2()
+            .py_0p5()
+            .rounded(px(3.0))
+            .bg(fill_color)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .px_1()
+                    .rounded(px(2.0))
+                    .bg(badge_bg)
+                    .text_size(px(9.5))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(badge_text)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w(px(bar_width))
+                    .h(px(10.0))
+                    .rounded(px(2.0))
+                    .bg(pal.border_strong),
+            )
+    }
+
+    /// Miniature authentic `.env` redaction specimen rendered inside the empty state
+    /// so visitors immediately see Kakusu's craft on the first frame.
+    fn render_live_specimen(pal: &Palette) -> impl IntoElement {
+        div()
+            .w_full()
+            .px_6()
+            .py_4()
+            .bg(pal.bg_track)
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.0))
+                    .text_color(pal.text_muted)
+                    .child("Specimen · Irreversible border-synthesized redaction")
+                    .child("Keys preserved · Secrets destroyed"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(12.5))
+                    .font_family("Menlo")
+                    .child(
+                        div()
+                            .text_color(pal.text_secondary)
+                            .child("AWS_ACCESS_KEY_ID="),
+                    )
+                    .child(Self::render_specimen_pill(
+                        pal,
+                        SecretKind::ApiKey,
+                        "API KEY",
+                        126.0,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(12.5))
+                    .font_family("Menlo")
+                    .child(
+                        div()
+                            .text_color(pal.text_secondary)
+                            .child("DATABASE_URL=postgres://"),
+                    )
+                    .child(Self::render_specimen_pill(
+                        pal,
+                        SecretKind::EnvSecret,
+                        "SECRET",
+                        74.0,
+                    ))
+                    .child(
+                        div()
+                            .text_color(pal.text_secondary)
+                            .child("@db.internal:5432"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(12.5))
+                    .font_family("Menlo")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(div().text_color(pal.text_secondary).child("LOCAL_BIND="))
+                            .child(div().text_color(pal.text_primary).child("127.0.0.1")),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_px()
+                            .rounded(px(3.0))
+                            .bg(pal.jade_bg)
+                            .border_1()
+                            .border_color(pal.jade_border)
+                            .text_size(px(10.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(pal.jade_text)
+                            .child("Allowlisted"),
+                    ),
+            )
+    }
+
+    fn render_secondary_empty_btn(
+        id: &'static str,
+        label: &'static str,
+        shortcut: String,
+        pal: &Palette,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_click(this, window, cx);
+            }))
             .flex()
             .items_center()
             .gap_2()
-            .pt_2()
-            .children(sample_chips.into_iter().map(|kind| {
+            .px_3p5()
+            .h(px(38.0))
+            .rounded(px(6.0))
+            .bg(pal.bg_elevated)
+            .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
+            .active(|s| s.bg(pal.bg_active))
+            .border_1()
+            .border_color(pal.border_subtle)
+            .text_size(px(13.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(pal.text_primary)
+            .child(label)
+            .child(
                 div()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(pal.bg_elevated)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .text_xs()
+                    .text_size(px(11.0))
                     .text_color(pal.text_muted)
-                    .child(kind.chip_label())
-            }))
+                    .child(shortcut),
+            )
     }
 
     fn render_empty_actions(pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let shortcut = Self::shortcut_mod();
         div()
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap_3()
+            .pt_1()
             .child(
                 div()
-                    .id("open-file-empty-btn")
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        Self::handle_open_file(window, cx);
-                    }))
-                    .px_3p5()
-                    .py_1p5()
-                    .rounded_md()
-                    .bg(pal.bg_elevated)
-                    .hover(|s| s.bg(pal.bg_hover))
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(pal.text_primary)
-                    .child(format!("Open file… ({}O)", Self::shortcut_mod())),
-            )
-            .child(
-                div()
-                    .id("capture-empty-btn")
+                    .id("hero-paste-btn")
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.handle_capture_screen(window, cx);
+                        this.handle_paste(window, cx);
                     }))
-                    .px_3p5()
-                    .py_1p5()
-                    .rounded_md()
-                    .bg(pal.bg_elevated)
-                    .hover(|s| s.bg(pal.bg_hover))
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(pal.text_primary)
-                    .child(format!(
-                        "Capture screen ({})",
-                        DesktopBridge::capture_hotkey_label()
-                    )),
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .px_4()
+                    .h(px(38.0))
+                    .rounded(px(6.0))
+                    .bg(pal.accent)
+                    .hover(|s| s.bg(pal.accent_hover))
+                    .active(|s| s.bg(pal.accent_active))
+                    .text_size(px(13.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.accent_text)
+                    .child("Paste screenshot")
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_px()
+                            .rounded(px(4.0))
+                            .bg(gpui::rgba(0x0000_002e))
+                            .text_size(px(11.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(format!("{shortcut}V")),
+                    ),
             )
+            .child(Self::render_secondary_empty_btn(
+                "open-file-empty-btn",
+                "Open image",
+                format!("{shortcut}O"),
+                pal,
+                |_, window, cx| Self::handle_open_file(window, cx),
+                cx,
+            ))
+            .child(Self::render_secondary_empty_btn(
+                "capture-empty-btn",
+                "Capture screen",
+                DesktopBridge::capture_hotkey_label().to_string(),
+                pal,
+                Self::handle_capture_screen,
+                cx,
+            ))
     }
 
-    fn render_empty_state(&self, pal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_empty_state(pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
         div()
+            .relative()
             .flex_1()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .p_8()
-            .gap_4()
+            .child(Self::render_dot_grid_backdrop(pal))
             .child(
                 div()
-                    .id("paste-drop-target")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.handle_paste(window, cx);
-                    }))
+                    .relative()
+                    .w(px(660.0))
+                    .rounded(px(8.0))
+                    .bg(pal.bg_surface)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .shadow(pal.stage_shadows())
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .w(px(620.0))
-                    .h(px(340.0))
-                    .rounded_xl()
-                    .bg(pal.bg_surface)
-                    .hover(|s| s.bg(pal.bg_elevated))
-                    .border_2()
-                    .border_dashed()
-                    .border_color(pal.border_dashed)
                     .child(
                         div()
+                            .id("paste-drop-target")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_paste(window, cx);
+                            }))
+                            .px_8()
+                            .pt_8()
+                            .pb_7()
                             .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Press")
+                            .flex_col()
+                            .gap_5()
                             .child(
                                 div()
-                                    .px_2p5()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(pal.bg_elevated)
-                                    .border_1()
-                                    .border_color(pal.accent)
-                                    .text_color(pal.accent)
-                                    .child(format!("{}V", Self::shortcut_mod())),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child("Offline OCR · QR codes · Zero network crates"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(pal.text_muted)
+                                            .child("Drop PNG / JPEG / WebP anywhere"),
+                                    ),
                             )
-                            .child("to paste a screenshot"),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(26.0))
+                                            .line_height(px(32.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("Paste a screenshot. Hide every secret."),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .line_height(px(21.0))
+                                            .text_color(pal.text_secondary)
+                                            .child(
+                                                "Detects API keys, .env values, tokens, emails, IPs, cards, and QR codes locally — then destroys their pixels before copying back to your clipboard.",
+                                            ),
+                                    ),
+                            )
+                            .child(Self::render_empty_actions(pal, cx)),
                     )
-                    .child(
-                        div().text_sm().text_color(pal.text_secondary).child(
-                            "Drop an image here, capture your screen, or turn on Auto-Watch.",
-                        ),
-                    )
-                    .child(Self::render_empty_actions(pal, cx))
-                    .child(Self::render_sample_chips(pal)),
+                    .child(Self::render_live_specimen(pal))
+                    // Taste Skill Layer 1: Hero enters once smoothly on load, then stands still.
+                    .with_animation(
+                        "empty-hero-entrance",
+                        Animation::new(Duration::from_millis(520)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 14.0)),
+                    ),
             )
-            .when_some(self.toast.as_ref(), |this, toast| {
-                this.child(Self::render_toast_pill(toast, pal))
-            })
     }
 
     fn render_split_overlay(
@@ -1402,7 +1813,7 @@ impl KakusuWorkspace {
         div()
             .absolute()
             .inset_0()
-            // Left clipped BEFORE (original) pane
+            // Left clipped ORIGINAL pane
             .child(
                 div()
                     .absolute()
@@ -1413,7 +1824,7 @@ impl KakusuWorkspace {
                     .overflow_hidden()
                     .child(img(original).w(px(display_w)).h(px(display_h))),
             )
-            // Vertical glowing divider line + grab handle
+            // Precision vermilion vertical divider line
             .child(
                 div()
                     .absolute()
@@ -1423,27 +1834,28 @@ impl KakusuWorkspace {
                     .h(px(display_h))
                     .bg(pal.accent),
             )
+            // Tactile drag handle
             .child(
                 div()
                     .absolute()
                     .left(px(split_x - 16.0))
-                    .top(px((display_h * 0.5) - 14.0))
+                    .top(px((display_h * 0.5) - 16.0))
                     .w(px(32.0))
-                    .h(px(28.0))
+                    .h(px(32.0))
                     .rounded_full()
                     .bg(pal.bg_surface)
                     .border_2()
                     .border_color(pal.accent)
-                    .shadow_md()
+                    .shadow(pal.stage_shadows())
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_xs()
+                    .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(pal.accent)
                     .child("◂▸"),
             )
-            // Corner labels
+            // Quiet architectural corner stamps
             .child(
                 div()
                     .absolute()
@@ -1451,14 +1863,14 @@ impl KakusuWorkspace {
                     .top_3()
                     .px_2()
                     .py_0p5()
-                    .rounded_md()
-                    .bg(pal.warn_bg)
+                    .rounded(px(4.0))
+                    .bg(pal.bg_chrome)
                     .border_1()
-                    .border_color(pal.warn_border)
-                    .text_xs()
+                    .border_color(pal.border_strong)
+                    .text_size(px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.warn_text)
-                    .child("BEFORE"),
+                    .text_color(pal.text_secondary)
+                    .child("Original"),
             )
             .child(
                 div()
@@ -1467,29 +1879,38 @@ impl KakusuWorkspace {
                     .top_3()
                     .px_2()
                     .py_0p5()
-                    .rounded_md()
-                    .bg(pal.offline_badge_bg)
+                    .rounded(px(4.0))
+                    .bg(pal.jade_bg)
                     .border_1()
-                    .border_color(pal.offline_badge_border)
-                    .text_xs()
+                    .border_color(pal.jade_border)
+                    .text_size(px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.offline_badge_text)
-                    .child("AFTER"),
+                    .text_color(pal.jade_text)
+                    .child("Redacted"),
             )
             .into_any_element()
     }
 
+    /// Vermilion laser scanline with a translucent trailing veil.
     fn render_scanline_overlay(&self, display_h: f32, pal: &Palette) -> Option<AnyElement> {
         let progress = self.scan_anim_progress?;
         let y = (display_h * progress).clamp(0.0, display_h);
+        let trail_h = 44.0_f32.min(y);
+        let transparent = gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.0);
+        let veil = gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.22);
+
         Some(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(px((y - 24.0).max(0.0)))
-                .h(px(26.0))
-                .bg(pal.accent_fill)
+                .top(px((y - trail_h).max(0.0)))
+                .h(px(trail_h.max(2.0)))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(transparent, 0.0),
+                    linear_color_stop(veil, 1.0),
+                ))
                 .border_b_2()
                 .border_color(pal.accent)
                 .into_any_element(),
@@ -1531,7 +1952,7 @@ impl KakusuWorkspace {
                 .detections
                 .iter()
                 .enumerate()
-                .map(|(idx, det)| self.render_detection_box(idx, det, scale, pal, cx))
+                .map(|(idx, det)| self.render_detection_box(idx, det, scale, display_h, pal, cx))
                 .collect()
         };
 
@@ -1541,6 +1962,7 @@ impl KakusuWorkspace {
         let drag_preview = self.render_drag_preview(pal);
 
         div()
+            .relative()
             .flex_1()
             .flex()
             .flex_col()
@@ -1548,9 +1970,10 @@ impl KakusuWorkspace {
             .justify_center()
             .px_6()
             .pt_4()
-            .pb_2()
+            .pb_3()
             .gap_3()
             .overflow_hidden()
+            .child(Self::render_dot_grid_backdrop(pal))
             .child(
                 div()
                     .id("screenshot-stage")
@@ -1571,10 +1994,10 @@ impl KakusuWorkspace {
                     .relative()
                     .w(px(display_w))
                     .h(px(display_h))
-                    .rounded_lg()
+                    .rounded(px(6.0))
                     .border_1()
-                    .border_color(pal.border_subtle)
-                    .shadow_lg()
+                    .border_color(pal.border_strong)
+                    .shadow(pal.stage_shadows())
                     .child(img(base_image).w(px(display_w)).h(px(display_h)))
                     .child(bounds_tracker)
                     .when_some(split_layer, gpui::ParentElement::child)
@@ -1590,6 +2013,7 @@ impl KakusuWorkspace {
         idx: usize,
         det: &Detection,
         scale: f32,
+        display_h: f32,
         pal: &Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -1599,8 +2023,17 @@ impl KakusuWorkspace {
         let height = (det.rect.height as f32 * scale).max(8.0);
         let is_hovered = self.hovered_detection == Some(idx);
 
-        let (border, fill, chip_bg, chip_text) = if det.enabled {
-            Palette::kind_colors(det.kind)
+        // Progressive scanline reveal: boxes light up smoothly as the vermilion beam sweeps past.
+        let reveal_opacity = match self.scan_anim_progress {
+            Some(progress) => {
+                let norm_y = (top / display_h.max(1.0)).clamp(0.0, 1.0);
+                ((progress - norm_y + 0.08) / 0.14).clamp(0.0, 1.0)
+            }
+            None => 1.0,
+        };
+
+        let (border, fill_color, chip_bg, chip_text) = if det.enabled {
+            pal.kind_colors(det.kind)
         } else {
             (
                 pal.disabled_box_border,
@@ -1610,7 +2043,7 @@ impl KakusuWorkspace {
             )
         };
 
-        let chip_top = if top >= 18.0 { -17.0 } else { height + 2.0 };
+        let chip_top = if top >= 19.0 { -18.0 } else { height + 2.0 };
 
         div()
             .id(("detection-box", idx))
@@ -1642,8 +2075,9 @@ impl KakusuWorkspace {
             .top(px(top))
             .w(px(width))
             .h(px(height))
-            .rounded_sm()
-            .bg(fill)
+            .rounded(px(3.0))
+            .opacity(reveal_opacity)
+            .bg(fill_color)
             .when(is_hovered, gpui::Styled::border_2)
             .when(!is_hovered, gpui::Styled::border_1)
             .when(!det.enabled, gpui::Styled::border_dashed)
@@ -1655,11 +2089,11 @@ impl KakusuWorkspace {
                     .top(px(chip_top))
                     .px_1p5()
                     .py_px()
-                    .rounded_sm()
+                    .rounded(px(3.0))
                     .bg(chip_bg)
                     .border_1()
                     .border_color(border)
-                    .text_size(px(10.0))
+                    .text_size(px(9.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(chip_text)
                     .whitespace_nowrap()
@@ -1696,7 +2130,7 @@ impl KakusuWorkspace {
                 .top(px(top))
                 .w(px(width))
                 .h(px(height))
-                .rounded_sm()
+                .rounded(px(3.0))
                 .bg(pal.accent_fill)
                 .border_2()
                 .border_dashed()
@@ -1706,52 +2140,51 @@ impl KakusuWorkspace {
     }
 
     fn render_explanation_strip(&self, session: &LoadedImage, pal: &Palette) -> impl IntoElement {
+        let base = div()
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .px_3()
+            .rounded(px(6.0))
+            .bg(pal.bg_surface)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .text_size(px(12.0));
+
         if self.view_mode == ViewMode::Split {
-            return div()
-                .flex()
-                .items_center()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(pal.text_muted)
-                .child("Drag left/right across the image to compare Before vs. After · Press B to return to boxes");
+            return base
+                .text_color(pal.text_secondary)
+                .child("Drag left or right across the screenshot to inspect Before vs. After · Press B to return to overlays");
         }
 
         if let Some(idx) = self.hovered_detection
             && let Some(det) = session.detections.get(idx)
         {
-            let (border, _fill, chip_bg, chip_text) = Palette::kind_colors(det.kind);
+            let (border, _fill, chip_bg, chip_text) = pal.kind_colors(det.kind);
             let action_hint = if det.kind == SecretKind::Manual {
                 if det.enabled {
-                    "Click to skip · Right-click to delete"
+                    "Click to skip · Right-click to remove"
                 } else {
-                    "Click to re-hide · Right-click to delete"
+                    "Click to hide · Right-click to remove"
                 }
             } else if det.enabled {
                 "Click to keep visible"
             } else {
-                "Skipped — click to re-hide"
+                "Skipped · Click to re-hide"
             };
 
-            return div()
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(pal.bg_surface)
-                .border_1()
-                .border_color(pal.border_subtle)
-                .text_xs()
+            return base
+                .gap_2()
                 .child(
                     div()
                         .px_1p5()
                         .py_px()
-                        .rounded_sm()
+                        .rounded(px(3.0))
                         .bg(chip_bg)
                         .border_1()
                         .border_color(border)
+                        .text_size(px(10.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(chip_text)
                         .child(det.kind.chip_label()),
@@ -1760,8 +2193,9 @@ impl KakusuWorkspace {
                     div()
                         .px_1p5()
                         .py_px()
-                        .rounded_sm()
-                        .bg(pal.bg_elevated)
+                        .rounded(px(3.0))
+                        .bg(pal.bg_track)
+                        .text_size(px(10.5))
                         .text_color(pal.text_muted)
                         .child(Self::confidence_label(det.confidence)),
                 )
@@ -1773,16 +2207,154 @@ impl KakusuWorkspace {
                 );
         }
 
+        base.text_color(pal.text_muted).child(
+            "Hover any box to inspect · Click to toggle · Drag to redact manually · B for Split view",
+        )
+    }
+
+    /// Spring-animated 4-segment Redaction Style switcher (`Blur | Pixelate | Solid | Label`).
+    fn render_style_switcher(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        const SEG_W: f32 = 64.0;
+        const PAD: f32 = 3.0;
+        let active_idx = Self::style_index(self.config.style);
+        let target_x = PAD + (active_idx as f32) * SEG_W;
+        let total_w = PAD * 2.0 + SEG_W * 4.0;
+
+        let styles = [
+            (RedactionStyle::Blur, "Blur"),
+            (RedactionStyle::Pixelate, "Pixelate"),
+            (RedactionStyle::Solid, "Solid"),
+            (RedactionStyle::Label, "Label"),
+        ];
+
         div()
+            .relative()
             .flex()
             .items_center()
-            .px_3()
-            .py_1()
-            .text_xs()
-            .text_color(pal.text_muted)
+            .w(px(total_w))
+            .h(px(32.0))
+            .p(px(PAD))
+            .rounded(px(6.0))
+            .bg(pal.bg_track)
+            .border_1()
+            .border_color(pal.border_subtle)
             .child(
-                "Hover a box to inspect · Click to toggle · Drag to redact manually · B for Before/After slider",
+                div()
+                    .absolute()
+                    .top(px(PAD))
+                    .h(px(24.0))
+                    .w(px(SEG_W))
+                    .rounded(px(4.0))
+                    .bg(pal.bg_elevated)
+                    .border_1()
+                    .border_color(pal.thumb_border)
+                    .shadow(pal.thumb_shadows())
+                    .with_spring(
+                        "style-seg-thumb",
+                        SpringAnimation::new(CRISP_SPRING).to(target_x),
+                        |el, x| el.left(px(x)),
+                    ),
             )
+            .children(styles.into_iter().map(|(style, label)| {
+                let is_active = self.config.style == style;
+                div()
+                    .id(("style-seg", Self::style_index(style)))
+                    .cursor_pointer()
+                    .relative()
+                    .w(px(SEG_W))
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .font_weight(if is_active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::MEDIUM
+                    })
+                    .text_color(if is_active {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    })
+                    .hover(|s| s.text_color(pal.text_primary))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.handle_set_style(style, window, cx);
+                    }))
+                    .child(label)
+            }))
+    }
+
+    /// Spring-animated 3-segment Sensitivity Preset switcher (`Minimal | Balanced | Paranoid`).
+    fn render_preset_switcher(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        const SEG_W: f32 = 68.0;
+        const PAD: f32 = 3.0;
+        let active_idx = Self::preset_index(self.config.preset);
+        let target_x = PAD + (active_idx as f32) * SEG_W;
+        let total_w = PAD * 2.0 + SEG_W * 3.0;
+
+        let presets = [
+            (Preset::Minimal, "Minimal"),
+            (Preset::Balanced, "Balanced"),
+            (Preset::Paranoid, "Paranoid"),
+        ];
+
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .w(px(total_w))
+            .h(px(32.0))
+            .p(px(PAD))
+            .rounded(px(6.0))
+            .bg(pal.bg_track)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(PAD))
+                    .h(px(24.0))
+                    .w(px(SEG_W))
+                    .rounded(px(4.0))
+                    .bg(pal.bg_elevated)
+                    .border_1()
+                    .border_color(pal.thumb_border)
+                    .shadow(pal.thumb_shadows())
+                    .with_spring(
+                        "preset-seg-thumb",
+                        SpringAnimation::new(CRISP_SPRING).to(target_x),
+                        |el, x| el.left(px(x)),
+                    ),
+            )
+            .children(presets.into_iter().map(|(preset, label)| {
+                let is_active = self.config.preset == preset;
+                div()
+                    .id(("preset-seg", Self::preset_index(preset)))
+                    .cursor_pointer()
+                    .relative()
+                    .w(px(SEG_W))
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .font_weight(if is_active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::MEDIUM
+                    })
+                    .text_color(if is_active {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    })
+                    .hover(|s| s.text_color(pal.text_primary))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.handle_set_preset(preset, window, cx);
+                    }))
+                    .child(label)
+            }))
     }
 
     fn render_empty_bottom_bar(pal: &Palette) -> AnyElement {
@@ -1792,31 +2364,30 @@ impl KakusuWorkspace {
             .flex()
             .items_center()
             .justify_between()
+            .h(px(44.0))
             .px_6()
-            .py_3()
             .border_t_1()
             .border_color(pal.border_subtle)
-            .bg(pal.bg_surface)
-            .text_xs()
+            .bg(pal.bg_chrome)
+            .text_size(px(12.0))
             .text_color(pal.text_muted)
             .child(format!(
-                "{m}V Paste · {m}O Open · {cap} Capture · Enter Copy · {m}S Save · B Split · Esc Reset"
+                "{m}V Paste  ·  {m}O Open  ·  {cap} Capture  ·  Enter Copy  ·  {m}S Save  ·  B Split  ·  Esc Reset"
             ))
-            .child("Zero telemetry · Zero network calls")
+            .child("Zero telemetry  ·  Zero disk writes")
             .into_any_element()
     }
 
     fn format_status_summary(&self, session: &LoadedImage) -> String {
         if self.is_scanning {
-            return "Detecting secrets…".to_string();
+            return "Scanning…".to_string();
         }
         let enabled_count = session.detections.iter().filter(|d| d.enabled).count();
         let total_count = session.detections.len();
         let base = if total_count == 0 {
-            "0 secrets found".to_string()
+            "0 found".to_string()
         } else {
-            let item_word = if enabled_count == 1 { "item" } else { "items" };
-            format!("{enabled_count} {item_word} hidden")
+            format!("{enabled_count} hidden")
         };
         match session.scan_ms {
             Some(ms) => format!("{base} · {ms} ms"),
@@ -1834,11 +2405,11 @@ impl KakusuWorkspace {
             .flex()
             .items_center()
             .justify_between()
-            .px_6()
-            .py_3()
+            .h(px(56.0))
+            .px_5()
             .border_t_1()
             .border_color(pal.border_subtle)
-            .bg(pal.bg_surface)
+            .bg(pal.bg_chrome)
             .child(
                 div()
                     .flex()
@@ -1846,63 +2417,36 @@ impl KakusuWorkspace {
                     .gap_3()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(
+                                if self.is_scanning {
+                                    pal.accent
+                                } else {
+                                    pal.jade
+                                },
+                            ))
                             .child(status_summary),
                     )
-                    .child(
-                        div()
-                            .id("style-cycle-btn")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.handle_cycle_style(window, cx);
-                            }))
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .bg(pal.bg_elevated)
-                            .hover(|s| s.bg(pal.bg_hover))
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .text_xs()
-                            .text_color(pal.text_secondary)
-                            .child(format!("Style: {} ▾", Self::style_label(self.config.style))),
-                    )
-                    .child(
-                        div()
-                            .id("preset-cycle-btn")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.handle_cycle_preset(window, cx);
-                            }))
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .bg(pal.bg_elevated)
-                            .hover(|s| s.bg(pal.bg_hover))
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .text_xs()
-                            .text_color(pal.text_secondary)
-                            .child(format!(
-                                "Preset: {} ▾",
-                                Self::preset_label(self.config.preset)
-                            )),
-                    ),
+                    .child(div().w(px(1.0)).h(px(18.0)).bg(pal.border_subtle))
+                    .child(self.render_style_switcher(pal, cx))
+                    .child(self.render_preset_switcher(pal, cx)),
             )
             .child(self.render_bottom_actions(pal, cx))
             .into_any_element()
     }
 
-    fn render_bottom_actions(&self, pal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_bottom_actions(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let copied = self.copied_confirm;
+
         div()
             .flex()
             .items_center()
-            .gap_2p5()
-            .when_some(self.toast.as_ref(), |this, toast| {
-                this.child(Self::render_toast_pill(toast, pal))
-            })
+            .gap_2()
             .child(
                 div()
                     .id("save-png-btn")
@@ -1910,17 +2454,27 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.handle_save_png(window, cx);
                     }))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
                     .px_3()
-                    .py_1p5()
-                    .rounded_md()
+                    .h(px(34.0))
+                    .rounded(px(6.0))
                     .bg(pal.bg_elevated)
-                    .hover(|s| s.bg(pal.bg_hover))
+                    .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
+                    .active(|s| s.bg(pal.bg_active))
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .text_xs()
+                    .text_size(px(12.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(pal.text_primary)
-                    .child(format!("Save PNG ({}S)", Self::shortcut_mod())),
+                    .child("Save PNG")
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child(format!("{}S", Self::shortcut_mod())),
+                    ),
             )
             .child(
                 div()
@@ -1929,40 +2483,67 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.handle_copy_clean(window, cx);
                     }))
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .px_4()
-                    .py_1p5()
-                    .rounded_md()
-                    .bg(pal.primary_btn_bg)
-                    .hover(|s| s.bg(pal.primary_btn_hover))
-                    .text_sm()
+                    .h(px(34.0))
+                    .rounded(px(6.0))
+                    .bg(if copied { pal.jade } else { pal.accent })
+                    .hover(|s| s.bg(if copied { pal.jade } else { pal.accent_hover }))
+                    .active(|s| s.bg(if copied { pal.jade } else { pal.accent_active }))
+                    .text_size(px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.primary_btn_text)
-                    .child("Copy clean image ⏎"),
+                    .text_color(pal.accent_text)
+                    .child(if copied {
+                        "Copied ✓"
+                    } else {
+                        "Copy clean image"
+                    })
+                    .when(!copied, |this| {
+                        this.child(
+                            div()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(gpui::rgba(0x0000_002e))
+                                .text_size(px(11.0))
+                                .child("⏎"),
+                        )
+                    }),
             )
     }
 
-    fn render_toast_pill(toast: &Toast, pal: &Palette) -> impl IntoElement {
-        let (bg, border, fg) = if toast.is_error {
-            (pal.warn_bg, pal.warn_border, pal.warn_text)
+    fn render_floating_toast(toast: &Toast, pal: &Palette) -> impl IntoElement {
+        let (bg, border, fg, dot) = if toast.is_error {
+            (pal.warn_bg, pal.warn_border, pal.warn_text, pal.accent)
         } else {
-            (
-                pal.offline_badge_bg,
-                pal.offline_badge_border,
-                pal.offline_badge_text,
-            )
+            (pal.jade_bg, pal.jade_border, pal.jade_text, pal.jade)
         };
 
         div()
-            .px_3()
-            .py_1()
-            .rounded_md()
+            .absolute()
+            .right_5()
+            .bottom(px(68.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3p5()
+            .py_2()
+            .rounded(px(6.0))
             .bg(bg)
             .border_1()
             .border_color(border)
-            .text_xs()
+            .shadow(pal.stage_shadows())
+            .text_size(px(12.5))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(fg)
+            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot))
             .child(toast.message.clone())
+            .with_animation(
+                ("floating-toast", toast.generation as usize),
+                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(delta).mb(px((delta - 1.0) * 8.0)),
+            )
     }
 }
 
@@ -1973,7 +2554,7 @@ impl Render for KakusuWorkspace {
             self.render_working_canvas(session, &pal, window, cx)
                 .into_any_element()
         } else {
-            self.render_empty_state(&pal, cx).into_any_element()
+            Self::render_empty_state(&pal, cx).into_any_element()
         };
 
         div()
@@ -2011,11 +2592,11 @@ impl Render for KakusuWorkspace {
             }))
             .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
                 if this.session.is_some() {
-                    this.view_mode = match this.view_mode {
+                    let next = match this.view_mode {
                         ViewMode::Original => ViewMode::Redacted,
                         ViewMode::Redacted | ViewMode::Split => ViewMode::Original,
                     };
-                    cx.notify();
+                    this.handle_set_view_mode(next, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| {
@@ -2030,6 +2611,7 @@ impl Render for KakusuWorkspace {
             .on_action(cx.listener(|_, _: &Quit, _, cx| {
                 cx.quit();
             }))
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -2038,5 +2620,8 @@ impl Render for KakusuWorkspace {
             .child(self.render_header(&pal, cx))
             .child(body)
             .child(self.render_bottom_bar(&pal, cx))
+            .when_some(self.toast.as_ref(), |this, toast| {
+                this.child(Self::render_floating_toast(toast, &pal))
+            })
     }
 }

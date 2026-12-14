@@ -389,23 +389,26 @@ fn fill_pill(dst: &mut RgbImage, rect: BBox, fill: Rgb<u8>, border: Rgb<u8>) {
 
 const fn label_colors(kind: SecretKind) -> (Rgb<u8>, Rgb<u8>, Rgb<u8>) {
     match kind {
-        SecretKind::ApiKey => (Rgb([62, 34, 14]), Rgb([180, 102, 24]), Rgb([253, 224, 140])),
-        SecretKind::Token => (Rgb([44, 24, 68]), Rgb([139, 92, 246]), Rgb([221, 214, 254])),
-        SecretKind::PrivateKey | SecretKind::Financial | SecretKind::GovernmentId => {
-            (Rgb([68, 20, 32]), Rgb([225, 29, 72]), Rgb([254, 205, 211]))
+        SecretKind::ApiKey | SecretKind::PrivateKey => {
+            (Rgb([58, 20, 13]), Rgb([229, 72, 43]), Rgb([253, 201, 190]))
         }
-        SecretKind::EnvSecret => (Rgb([58, 30, 18]), Rgb([234, 88, 12]), Rgb([254, 215, 170])),
+        SecretKind::Token | SecretKind::EnvSecret => {
+            (Rgb([54, 34, 10]), Rgb([217, 138, 43]), Rgb([253, 225, 184]))
+        }
+        SecretKind::Financial | SecretKind::GovernmentId => {
+            (Rgb([58, 17, 27]), Rgb([217, 67, 98]), Rgb([253, 199, 211]))
+        }
         SecretKind::Email | SecretKind::Phone => {
-            (Rgb([16, 44, 66]), Rgb([56, 189, 248]), Rgb([186, 230, 253]))
+            (Rgb([15, 37, 59]), Rgb([61, 139, 214]), Rgb([199, 226, 252]))
         }
         SecretKind::NetworkAddress => {
-            (Rgb([14, 50, 38]), Rgb([16, 185, 129]), Rgb([167, 243, 208]))
+            (Rgb([13, 41, 28]), Rgb([46, 158, 107]), Rgb([181, 237, 209]))
         }
-        SecretKind::QrCode => (Rgb([54, 20, 62]), Rgb([217, 70, 239]), Rgb([245, 208, 254])),
+        SecretKind::QrCode => (Rgb([59, 24, 17]), Rgb([224, 93, 68]), Rgb([253, 210, 201])),
         SecretKind::HostPath | SecretKind::HighEntropy | SecretKind::Manual => (
-            Rgb([30, 36, 46]),
-            Rgb([100, 116, 139]),
-            Rgb([226, 232, 240]),
+            Rgb([36, 35, 31]),
+            Rgb([138, 135, 126]),
+            Rgb([235, 232, 224]),
         ),
     }
 }

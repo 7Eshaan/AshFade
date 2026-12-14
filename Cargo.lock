@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3224,6 +3224,9 @@ dependencies = [
  "image",
  "kakusu-core",
  "kakusu-ocr",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "serde",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
@@ -3234,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3250,7 +3253,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "criterion",
@@ -3267,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-ocr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "kakusu-core",
@@ -3279,7 +3282,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "kakusu-core",
@@ -7568,10 +7571,11 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "hex",
+ "image",
  "sha2",
 ]
 

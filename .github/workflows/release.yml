@@ -77,6 +77,9 @@ jobs:
           mkdir -p "$STAGE"
           cp "target/${{ matrix.target }}/release/kakusu" "$STAGE/"
           cp "target/${{ matrix.target }}/release/kakusu-app" "$STAGE/"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            cargo xtask bundle-macos --bin "target/${{ matrix.target }}/release/kakusu-app" --out "$STAGE/Kakusu.app"
+          fi
           cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"

@@ -15,4 +15,5 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 hex.workspace = true
+image.workspace = true
 sha2.workspace = true
