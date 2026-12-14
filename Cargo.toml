@@ -58,6 +58,9 @@ rten = { version = "0.28.0", default-features = false, features = ["onnx_format"
 # Image processing (lean: default-features off, codecs enabled explicitly)
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
+# Cross-platform clipboard fallback (GPUI native clipboard used first)
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
+
 # Pattern matching
 regex = "1.13.2"
 aho-corasick = "1.1.5"

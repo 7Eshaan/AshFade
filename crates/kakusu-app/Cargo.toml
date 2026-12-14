@@ -25,8 +25,16 @@ default = ["runtime-shaders"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 
 [dependencies]
+anyhow.workspace = true
+arboard.workspace = true
+clap.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+image = { workspace = true, features = ["jpeg", "webp"] }
 kakusu-core.workspace = true
+kakusu-ocr.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { workspace = true, features = ["wayland-data-control"] }
