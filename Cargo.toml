@@ -86,7 +86,8 @@ anyhow = "1.0.105"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-# Testing
+# Testing & benchmarking
+criterion = { version = "0.8.2", default-features = false }
 insta = { version = "1.49.0", features = ["json"] }
 proptest = "1.12.0"
 

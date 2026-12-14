@@ -38,6 +38,7 @@ fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("fetch-models") => fetch_models(),
         Some("verify-models") => verify_models(),
+        Some("bench") => run_benchmarks(),
         Some("help") | None => {
             print_usage();
             Ok(())
@@ -145,10 +146,22 @@ fn verify_models() -> Result<()> {
     Ok(())
 }
 
+fn run_benchmarks() -> Result<()> {
+    let status = Command::new("cargo")
+        .args(["bench", "-p", "kakusu-core", "--bench", "pipeline"])
+        .status()
+        .context("failed to execute `cargo bench -p kakusu-core --bench pipeline`")?;
+    if !status.success() {
+        bail!("benchmarks exited with status {status}");
+    }
+    Ok(())
+}
+
 fn print_usage() {
     println!("Usage: cargo xtask <command>");
     println!();
     println!("Commands:");
     println!("  fetch-models   Download SHA-256 pinned OCR models into models/");
     println!("  verify-models  Verify SHA-256 checksums of local models/");
+    println!("  bench          Run Criterion benchmarks for kakusu-core");
 }

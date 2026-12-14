@@ -21,7 +21,7 @@ expression: out.detections
     "rect": {
       "x": 248,
       "y": 36,
-      "width": 304,
+      "width": 166,
       "height": 24
     },
     "reason": "Embedded `user:pass` credentials in URL / connection string",

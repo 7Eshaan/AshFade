@@ -82,6 +82,13 @@ impl Detector for PiiDetector {
 fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
     for caps in EMAIL_RE.captures_iter(text) {
         if let Some(m) = caps.get(1) {
+            // Skip `user:pass@host` inside URLs / DB connection strings (handled by `ContextDetector`).
+            let token_start = text[..m.start()]
+                .rfind(|c: char| c.is_whitespace())
+                .map_or(0, |idx| idx + 1);
+            if text[token_start..m.start()].contains("://") {
+                continue;
+            }
             let tld = m.as_str().rsplit('.').next().unwrap_or("");
             if tld.bytes().any(|b| b.is_ascii_alphabetic()) {
                 matches.push(TextMatch {

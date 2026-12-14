@@ -9,7 +9,7 @@ use regex::Regex;
 
 use crate::detect::{Confidence, Detector, Preset, SecretKind, TextMatch};
 
-const SENSITIVE_KEY_WORDS: &str = r"(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|PRIVATE|AUTH_?KEY|AUTH_?TOKEN|CLIENT_?SECRET|SIGNING_?KEY|DATABASE_?URL|CONNECTION_?STRING|DSN|KEY)";
+const SENSITIVE_KEY_WORDS: &str = r"(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API[_ ]?KEY|ACCESS[_ ]?KEY|PRIVATE[_ ]?KEY|CREDENTIAL|PRIVATE|AUTH[_ ]?KEY|AUTH[_ ]?TOKEN|CLIENT[_ ]?SECRET|SIGNING[_ ]?KEY|DATABASE[_ ]?URL|CONNECTION[_ ]?STRING|DSN|KEY)";
 
 /// Matches `.env` / shell `export KEY=value` / YAML `key: value` / JSON `"key": "value"`.
 /// Captures:
@@ -17,18 +17,17 @@ const SENSITIVE_KEY_WORDS: &str = r"(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API_?KE
 /// - group 2: value content (without surrounding quotes)
 static KV_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     let pattern = format!(
-        r#"(?im)(?:^|[\s{{,])(?:export\s+)?["']?([A-Za-z_][A-Za-z0-9_.-]*{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*)["']?\s*(?:=|:)\s*["']?([^\s"',}}\]]{{4,}})["']?"#
+        r#"(?im)(?:^|[\s{{,])(?:export[ \t]+)?["']?([A-Za-z_][A-Za-z0-9_.-]*{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*|{SENSITIVE_KEY_WORDS})["']?[ \t]*(?:=|:)[ \t]*["']?([^\s"',}}\]]{{4,}})["']?"#
     );
     Regex::new(&pattern).expect("valid context key-value regex")
 });
 
-/// Matches `scheme://user:pass@host` in URLs and database connection strings.
+/// Matches `scheme://user:pass@host` in URLs and database connection strings
+/// (accepts any RFC 3986 scheme so minor OCR typos like `p0stgres://` still match).
 /// Captures group 1: `user:pass` (credentials only).
 static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(?:https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|ftp|sftp|smtp|smtps)://([^/\s:@]+:[^/\s@]+)@[^\s/]+",
-    )
-    .expect("valid URL credentials regex")
+    Regex::new(r"(?i)\b[a-z][a-z0-9+.-]{2,15}://([^/\s:@]+:[^/\s@]+)@[^\s/]+")
+        .expect("valid URL credentials regex")
 });
 
 /// Values that are obviously placeholders/booleans/variable references rather than real secrets.
@@ -52,6 +51,7 @@ fn is_placeholder_value(val: &str) -> bool {
             | "xxxxxxxx"
     ) || val.starts_with("${")
         || val.starts_with("$ENV")
+        || val.ends_with("://")
         || val.starts_with('<') && val.ends_with('>')
 }
 
