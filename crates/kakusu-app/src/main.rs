@@ -1,6 +1,8 @@
 //! **Kakusu** (隠す) desktop application powered by GPUI 0.3.
 
 mod clipboard;
+mod config;
+mod history;
 mod theme;
 mod worker;
 mod workspace;
@@ -15,7 +17,7 @@ use gpui_platform::application;
 
 use crate::workspace::KakusuWorkspace;
 use crate::workspace::app_actions::{
-    CopyCleanImage, EscapeAction, PasteImage, Quit, TogglePreview,
+    CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo, SavePng, TogglePreview, Undo,
 };
 
 /// 100% offline GPU-accelerated secret redactor for screenshots.
@@ -49,6 +51,15 @@ fn main() {
             KeyBinding::new("cmd-v", PasteImage, None),
             KeyBinding::new("ctrl-v", PasteImage, None),
             KeyBinding::new("enter", CopyCleanImage, None),
+            KeyBinding::new("cmd-s", SavePng, None),
+            KeyBinding::new("ctrl-s", SavePng, None),
+            KeyBinding::new("cmd-o", OpenFile, None),
+            KeyBinding::new("ctrl-o", OpenFile, None),
+            KeyBinding::new("cmd-z", Undo, None),
+            KeyBinding::new("ctrl-z", Undo, None),
+            KeyBinding::new("cmd-shift-z", Redo, None),
+            KeyBinding::new("ctrl-shift-z", Redo, None),
+            KeyBinding::new("ctrl-y", Redo, None),
             KeyBinding::new("space", TogglePreview, None),
             KeyBinding::new("escape", EscapeAction, None),
             KeyBinding::new("cmd-q", Quit, None),
@@ -62,7 +73,7 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1024.0), px(680.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
         let auto_paste = args.paste;
         let initial_file = args.file.clone();
 

@@ -33,6 +33,8 @@ gpui_platform.workspace = true
 image = { workspace = true, features = ["jpeg", "webp"] }
 kakusu-core.workspace = true
 kakusu-ocr.workspace = true
+serde.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

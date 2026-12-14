@@ -1,88 +1,117 @@
-//! Color palette and per-kind overlay tokens for Kakusu's dark-by-default UI.
+//! Dark (default) and Light theme palettes plus per-kind overlay colors.
 
 #![allow(clippy::unreadable_literal)]
 
 use gpui::{Hsla, rgb, rgba};
 use kakusu_core::SecretKind;
+use serde::{Deserialize, Serialize};
 
-/// Surface, text, and accent colors for the dark theme.
-pub(crate) struct Theme;
+/// Active UI theme mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThemeMode {
+    /// Crisp dark theme (default).
+    #[default]
+    Dark,
+    /// Clean high-contrast light theme.
+    Light,
+}
 
-impl Theme {
-    pub(crate) fn bg_canvas() -> Hsla {
-        rgb(0x0d0f12).into()
+impl ThemeMode {
+    pub(crate) const fn toggle(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
     }
 
-    pub(crate) fn bg_surface() -> Hsla {
-        rgb(0x14171c).into()
+    pub(crate) const fn button_label(self) -> &'static str {
+        match self {
+            Self::Dark => "Light",
+            Self::Light => "Dark",
+        }
     }
+}
 
-    pub(crate) fn bg_elevated() -> Hsla {
-        rgb(0x1c2129).into()
-    }
+/// Resolved color tokens for the current [`ThemeMode`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Palette {
+    pub(crate) bg_canvas: Hsla,
+    pub(crate) bg_surface: Hsla,
+    pub(crate) bg_elevated: Hsla,
+    pub(crate) bg_hover: Hsla,
+    pub(crate) border_subtle: Hsla,
+    pub(crate) border_dashed: Hsla,
+    pub(crate) text_primary: Hsla,
+    pub(crate) text_secondary: Hsla,
+    pub(crate) text_muted: Hsla,
+    pub(crate) accent: Hsla,
+    pub(crate) accent_fill: Hsla,
+    pub(crate) primary_btn_bg: Hsla,
+    pub(crate) primary_btn_hover: Hsla,
+    pub(crate) primary_btn_text: Hsla,
+    pub(crate) offline_badge_bg: Hsla,
+    pub(crate) offline_badge_border: Hsla,
+    pub(crate) offline_badge_text: Hsla,
+    pub(crate) warn_bg: Hsla,
+    pub(crate) warn_border: Hsla,
+    pub(crate) warn_text: Hsla,
+    pub(crate) disabled_box_border: Hsla,
+    pub(crate) disabled_box_fill: Hsla,
+}
 
-    pub(crate) fn bg_hover() -> Hsla {
-        rgb(0x242b36).into()
-    }
-
-    pub(crate) fn border_subtle() -> Hsla {
-        rgb(0x262c36).into()
-    }
-
-    pub(crate) fn border_dashed() -> Hsla {
-        rgb(0x323a47).into()
-    }
-
-    pub(crate) fn text_primary() -> Hsla {
-        rgb(0xf2f4f8).into()
-    }
-
-    pub(crate) fn text_secondary() -> Hsla {
-        rgb(0x94a0b3).into()
-    }
-
-    pub(crate) fn text_muted() -> Hsla {
-        rgb(0x636e80).into()
-    }
-
-    pub(crate) fn accent() -> Hsla {
-        rgb(0x38bdf8).into()
-    }
-
-    pub(crate) fn primary_btn_bg() -> Hsla {
-        rgb(0x0ea5e9).into()
-    }
-
-    pub(crate) fn primary_btn_hover() -> Hsla {
-        rgb(0x38bdf8).into()
-    }
-
-    pub(crate) fn primary_btn_text() -> Hsla {
-        rgb(0x061018).into()
-    }
-
-    pub(crate) fn offline_badge_bg() -> Hsla {
-        rgb(0x0f291e).into()
-    }
-
-    pub(crate) fn offline_badge_border() -> Hsla {
-        rgb(0x1e5c40).into()
-    }
-
-    pub(crate) fn offline_badge_text() -> Hsla {
-        rgb(0x4ade80).into()
-    }
-
-    pub(crate) fn warn_bg() -> Hsla {
-        rgb(0x331b1d).into()
-    }
-
-    pub(crate) fn warn_border() -> Hsla {
-        rgb(0x7f1d1d).into()
-    }
-
-    pub(crate) fn warn_text() -> Hsla {
-        rgb(0xfca5a5).into()
+impl Palette {
+    pub(crate) fn for_mode(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Dark => Self {
+                bg_canvas: rgb(0x0d0f12).into(),
+                bg_surface: rgb(0x14171c).into(),
+                bg_elevated: rgb(0x1c2129).into(),
+                bg_hover: rgb(0x242b36).into(),
+                border_subtle: rgb(0x262c36).into(),
+                border_dashed: rgb(0x323a47).into(),
+                text_primary: rgb(0xf2f4f8).into(),
+                text_secondary: rgb(0x94a0b3).into(),
+                text_muted: rgb(0x636e80).into(),
+                accent: rgb(0x38bdf8).into(),
+                accent_fill: rgba(0x38bdf826).into(),
+                primary_btn_bg: rgb(0x0ea5e9).into(),
+                primary_btn_hover: rgb(0x38bdf8).into(),
+                primary_btn_text: rgb(0x061018).into(),
+                offline_badge_bg: rgb(0x0f291e).into(),
+                offline_badge_border: rgb(0x1e5c40).into(),
+                offline_badge_text: rgb(0x4ade80).into(),
+                warn_bg: rgb(0x331b1d).into(),
+                warn_border: rgb(0x7f1d1d).into(),
+                warn_text: rgb(0xfca5a5).into(),
+                disabled_box_border: rgba(0x64748b80).into(),
+                disabled_box_fill: rgba(0x0f172a18).into(),
+            },
+            ThemeMode::Light => Self {
+                bg_canvas: rgb(0xf1f5f9).into(),
+                bg_surface: rgb(0xffffff).into(),
+                bg_elevated: rgb(0xf8fafc).into(),
+                bg_hover: rgb(0xe2e8f0).into(),
+                border_subtle: rgb(0xcbd5e1).into(),
+                border_dashed: rgb(0x94a3b8).into(),
+                text_primary: rgb(0x0f172a).into(),
+                text_secondary: rgb(0x475569).into(),
+                text_muted: rgb(0x64748b).into(),
+                accent: rgb(0x0284c7).into(),
+                accent_fill: rgba(0x0284c722).into(),
+                primary_btn_bg: rgb(0x0284c7).into(),
+                primary_btn_hover: rgb(0x0369a1).into(),
+                primary_btn_text: rgb(0xffffff).into(),
+                offline_badge_bg: rgb(0xecfdf5).into(),
+                offline_badge_border: rgb(0x6ee7b7).into(),
+                offline_badge_text: rgb(0x047857).into(),
+                warn_bg: rgb(0xfef2f2).into(),
+                warn_border: rgb(0xfca5a5).into(),
+                warn_text: rgb(0xb91c1c).into(),
+                disabled_box_border: rgba(0x64748b99).into(),
+                disabled_box_fill: rgba(0x94a3b820).into(),
+            },
+        }
     }
 
     /// Returns `(border_color, translucent_fill, chip_bg, chip_text)` for a [`SecretKind`].
@@ -131,13 +160,5 @@ impl Theme {
                 rgb(0xe2e8f0).into(),
             ),
         }
-    }
-
-    pub(crate) fn disabled_box_border() -> Hsla {
-        rgba(0x64748b80).into()
-    }
-
-    pub(crate) fn disabled_box_fill() -> Hsla {
-        rgba(0x0f172a18).into()
     }
 }
