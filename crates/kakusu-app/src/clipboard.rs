@@ -11,12 +11,15 @@
 //!   so `write_image` uses `arboard` on Linux. Note that on X11/Wayland without a clipboard
 //!   manager, clipboard contents live only while Kakusu stays running.
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
-use gpui::{App, ClipboardEntry, ClipboardItem, Image as GpuiImage, ImageFormat};
+use gpui::{App, ClipboardEntry};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use gpui::{ClipboardItem, Image as GpuiImage, ImageFormat};
 use image::RgbImage;
 
 /// Reads an image from the system clipboard using GPUI native first, then `arboard`.
@@ -155,7 +158,3 @@ fn write_image_arboard(rgb: &RgbImage) -> Result<()> {
         .context("writing clean image to clipboard")?;
     Ok(())
 }
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-#[allow(dead_code)]
-fn _keep_cow_import_used(_: Cow<'_, [u8]>) {}
