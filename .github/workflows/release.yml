@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             ext: ""
             app_args: "--no-default-features"
@@ -53,12 +53,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev \
             libclang-dev \
+            libdrm-dev \
+            libegl-dev \
             libfontconfig1-dev \
+            libgbm-dev \
             libpipewire-0.3-dev \
             libvulkan-dev \
             libwayland-dev \
             libx11-dev \
+            libx11-xcb-dev \
             libxcb1-dev \
+            libxcb-randr0-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-shm0-dev \
+            libxcb-xfixes0-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             pkg-config
