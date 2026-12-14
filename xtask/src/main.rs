@@ -39,7 +39,6 @@ fn main() -> Result<()> {
         Some("fetch-models") => fetch_models(),
         Some("verify-models") => verify_models(),
         Some("bench") => run_benchmarks(),
-        Some("build-web") => build_web(),
         Some("bundle-macos") => bundle_macos(&args.collect::<Vec<_>>()),
         Some("help") | None => {
             print_usage();
@@ -156,70 +155,6 @@ fn run_benchmarks() -> Result<()> {
     if !status.success() {
         bail!("benchmarks exited with status {status}");
     }
-    Ok(())
-}
-
-fn build_web() -> Result<()> {
-    // Ensure pinned ONNX models are present and SHA-256 verified before bundling.
-    fetch_models()?;
-
-    let root = workspace_root()?;
-    let web_dir = root.join("web");
-    let pkg_dir = web_dir.join("pkg");
-    let web_models_dir = web_dir.join("models");
-    let web_demo_dir = web_dir.join("demo");
-
-    println!("building kakusu-wasm (wasm32-unknown-unknown --release) ...");
-    let cargo_status = Command::new("cargo")
-        .args([
-            "build",
-            "--release",
-            "--target",
-            "wasm32-unknown-unknown",
-            "-p",
-            "kakusu-wasm",
-        ])
-        .current_dir(&root)
-        .status()
-        .context("failed to invoke cargo for wasm32 build")?;
-    if !cargo_status.success() {
-        bail!("wasm32 build failed (hint: run `rustup target add wasm32-unknown-unknown`)");
-    }
-
-    let wasm_path = root.join("target/wasm32-unknown-unknown/release/kakusu_wasm.wasm");
-    fs::create_dir_all(&pkg_dir)?;
-    println!("running wasm-bindgen -> {} ...", pkg_dir.display());
-    let bindgen_status = Command::new("wasm-bindgen")
-        .args(["--target", "web", "--no-typescript", "--out-dir"])
-        .arg(&pkg_dir)
-        .arg(&wasm_path)
-        .status()
-        .context(
-            "failed to invoke `wasm-bindgen` (install with `cargo install wasm-bindgen-cli --version 0.2.130 --locked`)",
-        )?;
-    if !bindgen_status.success() {
-        bail!("wasm-bindgen exited with status {bindgen_status}");
-    }
-
-    fs::create_dir_all(&web_models_dir)?;
-    for spec in MODELS {
-        let src = root.join("models").join(spec.filename);
-        let dst = web_models_dir.join(spec.filename);
-        fs::copy(&src, &dst)
-            .with_context(|| format!("copying {} to {}", src.display(), dst.display()))?;
-    }
-
-    let sample_src = root.join("assets/demo/before.png");
-    if sample_src.exists() {
-        fs::create_dir_all(&web_demo_dir)?;
-        fs::copy(&sample_src, web_demo_dir.join("before.png"))
-            .context("copying sample demo screenshot")?;
-    }
-
-    println!(
-        "web demo ready in {} — serve locally with `python3 -m http.server -d web 8080`",
-        web_dir.display()
-    );
     Ok(())
 }
 
@@ -497,6 +432,5 @@ fn print_usage() {
     println!("  fetch-models   Download SHA-256 pinned OCR models into models/");
     println!("  verify-models  Verify SHA-256 checksums of local models/");
     println!("  bench          Run Criterion benchmarks for kakusu-core");
-    println!("  build-web      Build the 100% client-side WASM demo into web/");
     println!("  bundle-macos   Build target/Kakusu.app with custom Kakusu.icns icon");
 }

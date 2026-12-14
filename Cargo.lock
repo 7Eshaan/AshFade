@@ -3281,18 +3281,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kakusu-wasm"
-version = "0.2.1"
-dependencies = [
- "image",
- "kakusu-core",
- "kakusu-ocr",
- "serde",
- "serde_json",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

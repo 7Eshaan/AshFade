@@ -45,8 +45,8 @@ impl OcrsBackend {
         Self::from_models(det, rec)
     }
 
-    /// Constructs an [`OcrsBackend`] from owned ONNX model buffers (ideal for WASM
-    /// where the browser passes fetched model bytes at runtime without leaking `'static` memory).
+    /// Constructs an [`OcrsBackend`] from owned ONNX model buffers without requiring
+    /// `'static` byte slices.
     pub fn from_owned_model_bytes(
         detection_model: Vec<u8>,
         recognition_model: Vec<u8>,

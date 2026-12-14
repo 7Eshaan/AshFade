@@ -5,7 +5,6 @@ members = [
     "crates/kakusu-ocr",
     "crates/kakusu-cli",
     "crates/kakusu-app",
-    "crates/kakusu-wasm",
     "xtask",
 ]
 default-members = [
@@ -93,9 +92,6 @@ criterion = { version = "0.8.2", default-features = false }
 insta = { version = "1.49.0", features = ["json"] }
 proptest = "1.12.0"
 qrcode = { version = "0.15.0", default-features = false }
-
-# WebAssembly bindings (zero networking; browser try-it demo)
-wasm-bindgen = "0.2.130"
 
 [profile.dev]
 split-debuginfo = "unpacked"

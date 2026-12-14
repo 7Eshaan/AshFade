@@ -1,4 +1,4 @@
-# Kakusu (隠す) Launch Kit
+# Kakusu Launch Kit
 
 Use this outline when publishing v0.1 / v0.2 to X, Hacker News, and r/rust.
 
@@ -11,7 +11,7 @@ Use this outline when publishing v0.1 / v0.2 to X, Hacker News, and r/rust.
 
 > I got tired of accidentally leaking `.env` keys and IPs in screenshots — and even more tired of uploading screenshots to web blur tools.
 >
-> So I built **Kakusu (隠す)**: a 100% offline desktop app in Rust + GPUI that auto-detects secrets in screenshots, irreversibly destroys the pixels, and puts the clean PNG back on your clipboard.
+> So I built **Kakusu**: a 100% offline desktop app in Rust + GPUI that auto-detects secrets in screenshots, irreversibly destroys the pixels, and puts the clean PNG back on your clipboard.
 >
 > `Cmd+V → Enter → Paste.` ~250 ms. Zero network calls.
 >
@@ -34,7 +34,6 @@ Use this outline when publishing v0.1 / v0.2 to X, Hacker News, and r/rust.
 
 ### Tweet 4 (Bonus viral features + CTA)
 > Also ships with:
-> - **Try it in your browser (zero install, 100% WASM)**: https://7eshaan.github.io/Kakusu/ (disconnect Wi-Fi after models load — 0 uploads!)
 > - **Auto-Watch mode**: screenshot like normal, Kakusu cleans your clipboard automatically and flashes ✓ in the tray
 > - **QR code detection**: catches 2FA TOTP & Wi-Fi QR codes and destroys them irreversibly
 > - **Before/After split slider** (`B`) + **Label chips** (`API KEY`, `SECRET`, `EMAIL`, `IP / NET`, `QR CODE`)
@@ -49,10 +48,10 @@ Use this outline when publishing v0.1 / v0.2 to X, Hacker News, and r/rust.
 
 **Title options:**
 - `Show HN: Kakusu – Offline Rust + GPUI desktop app that irreversibly redacts secrets in screenshots`
-- `Show HN: Kakusu (隠す) – Auto-redact API keys & PII from screenshots offline, in 250ms`
+- `Show HN: Kakusu – Auto-redact API keys & PII from screenshots offline, in 250ms`
 
 **Top comment (author intro):**
-> Hi HN! I built Kakusu (隠す, "to hide") because sharing terminal or dashboard screenshots in Slack/Discord/GitHub issues is still way too risky — and uploading sensitive screenshots to cloud redaction tools defeats the point.
+> Hi HN! I built Kakusu because sharing terminal or dashboard screenshots in Slack/Discord/GitHub issues is still way too risky — and uploading sensitive screenshots to cloud redaction tools defeats the point.
 >
 > **Core loop:** `Cmd/Ctrl+V` → pure-Rust local OCR (`ocrs` + `rten`, models embedded in the binary) + layered detectors (AWS/GitHub/Stripe/OpenAI/Anthropic/JWT/PEM, `.env`/YAML/JSON value-only context rules, Luhn cards, mod-97 IBANs, Verhoeff Aadhaar, Paranoid entropy fallback) → `Enter` → irreversibly redacted, metadata-stripped PNG back on your clipboard.
 >
@@ -69,10 +68,10 @@ Use this outline when publishing v0.1 / v0.2 to X, Hacker News, and r/rust.
 ## 3. r/rust
 
 **Title:**
-> Kakusu (隠す): A 100% offline screenshot secret redactor built with Rust 2024, standalone GPUI 0.3, and pure-Rust ocrs/rten
+> Kakusu: A 100% offline screenshot secret redactor built with Rust 2024, standalone GPUI 0.3, and pure-Rust ocrs/rten
 
 **Body highlights:**
-- Clean 6-crate workspace (`kakusu-core` with `#![forbid(unsafe_code)]`, `kakusu-ocr`, `kakusu-cli`, `kakusu-app`, `kakusu-wasm`, `xtask`) — exact same pure-Rust engine compiles to native GPUI, CLI, and `wasm32-unknown-unknown`!
+- Clean 5-crate workspace (`kakusu-core` with `#![forbid(unsafe_code)]`, `kakusu-ocr`, `kakusu-cli`, `kakusu-app`, `xtask`) with strict boundaries and zero I/O in core
 - Real lessons from adopting standalone `gpui 0.3.0` + `gpui_platform` (BGRA `RenderImage`, `runtime_shaders` for Xcode-less macOS dev builds, `arboard` fallback for Linux image clipboard writes & macOS dual-type pasteboards, pure-Rust `ksni` tray icon on Linux)
 - Real lessons from `ocrs 0.14` + `rten 0.28` on dark monospace terminal screenshots (dark-mode inversion, adaptive upscaling, connector-aware word rejoining, exact per-character bounding boxes)
 - Criterion benchmarks + `proptest` irreversibility proof + `cargo-deny` zero-network-crates CI gate

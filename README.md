@@ -58,17 +58,6 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 irm https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.ps1 | iex
 ```
 
-### WebAssembly build (100% client-side, zero uploads)
-
-Kakusu's pure-Rust core (`kakusu-core` + `ocrs`/`rten` + `rqrr`) also compiles to WebAssembly and runs inside a local Web Worker with zero uploads:
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
-cargo xtask build-web
-python3 -m http.server -d web 8080
-```
-
 ### Direct downloads (`.dmg`, `.exe`, and archives)
 
 Download pre-built desktop apps and CLI archives (with OCR models embedded) directly from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases) and verify against `SHA256SUMS.txt`:
@@ -262,10 +251,8 @@ Kakusu/
 │  │   └─ pipeline.rs   #   OcrBackend -> Detectors -> Allowlist -> Locator -> Redactor
 │  ├─ kakusu-ocr/       # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX, dark-mode inversion, recall suite)
 │  ├─ kakusu-cli/       # `kakusu` binary (redact, --json, stdin/stdout pipes, `kakusu check`, .kakusu.toml)
-│  ├─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
-│  └─ kakusu-wasm/      # WebAssembly bindings for the 100% in-browser try-it demo (`web/`)
-├─ web/                 # Zero-dependency HTML/CSS/JS + Web Worker WASM demo
-├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, build-web, bundle-macos
+│  └─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
+├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, bundle-macos
 ├─ install.sh           # One-line macOS/Linux installer with SHA-256 verification
 ├─ install.ps1          # One-line Windows PowerShell installer with SHA-256 verification
 ├─ assets/demo/         # Synthetic before/after demo screenshots (clearly fake secrets only)
