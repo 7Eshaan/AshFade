@@ -1,13 +1,16 @@
 //! **Kakusu** (隠す) desktop application powered by GPUI 0.3.
 
+mod capture;
 mod clipboard;
 mod config;
+mod desktop;
 mod history;
 mod theme;
 mod worker;
 mod workspace;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use clap::Parser;
 use gpui::{
@@ -15,9 +18,11 @@ use gpui::{
 };
 use gpui_platform::application;
 
+use crate::desktop::DesktopBridge;
 use crate::workspace::KakusuWorkspace;
 use crate::workspace::app_actions::{
-    CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo, SavePng, TogglePreview, Undo,
+    CaptureScreen, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo, SavePng,
+    TogglePreview, ToggleSplit, Undo,
 };
 
 /// 100% offline GPU-accelerated secret redactor for screenshots.
@@ -47,6 +52,9 @@ fn main() {
     );
 
     application().run(move |cx: &mut App| {
+        // Initialize system tray + global hotkey on the main thread after platform init.
+        let desktop = Rc::new(DesktopBridge::init());
+
         cx.bind_keys([
             KeyBinding::new("cmd-v", PasteImage, None),
             KeyBinding::new("ctrl-v", PasteImage, None),
@@ -61,6 +69,9 @@ fn main() {
             KeyBinding::new("ctrl-shift-z", Redo, None),
             KeyBinding::new("ctrl-y", Redo, None),
             KeyBinding::new("space", TogglePreview, None),
+            KeyBinding::new("b", ToggleSplit, None),
+            KeyBinding::new("cmd-shift-6", CaptureScreen, None),
+            KeyBinding::new("ctrl-shift-6", CaptureScreen, None),
             KeyBinding::new("escape", EscapeAction, None),
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("ctrl-q", Quit, None),
@@ -73,7 +84,7 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1100.0), px(730.0)), cx);
         let auto_paste = args.paste;
         let initial_file = args.file.clone();
 
@@ -90,7 +101,14 @@ fn main() {
                 cx.new(|cx| {
                     let focus_handle = cx.focus_handle();
                     focus_handle.focus(window, cx);
-                    KakusuWorkspace::new(focus_handle, auto_paste, initial_file, window, cx)
+                    KakusuWorkspace::new(
+                        focus_handle,
+                        desktop,
+                        auto_paste,
+                        initial_file,
+                        window,
+                        cx,
+                    )
                 })
             },
         )

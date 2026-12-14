@@ -8,8 +8,8 @@ use gpui::RenderImage;
 use image::{Frame, RgbImage, RgbaImage};
 use kakusu_core::locate::DocumentIndex;
 use kakusu_core::{
-    Allowlist, Detection, OcrBackend, OcrOutput, Preset, RedactionStyle, Region, default_detectors,
-    encode_clean_png, redact_in_place,
+    Allowlist, CustomRule, CustomRulesDetector, Detection, OcrBackend, OcrOutput, Preset,
+    RedactionStyle, Region, default_detectors, encode_clean_png, redact_in_place,
 };
 use kakusu_ocr::OcrsBackend;
 
@@ -48,11 +48,13 @@ impl OcrEngineHandle {
     }
 
     /// Runs OCR and initial secret detection off the UI thread.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn scan(
         &self,
         image: &RgbImage,
         preset: Preset,
         regions: &[Region],
+        custom_rules: &[CustomRule],
         allowlist: &Allowlist,
         padding_px: u32,
     ) -> Result<ScanResult> {
@@ -67,6 +69,7 @@ impl OcrEngineHandle {
             image.height(),
             preset,
             regions,
+            custom_rules,
             allowlist,
             padding_px,
         );
@@ -87,17 +90,22 @@ pub(crate) struct ScanResult {
 
 /// Re-runs all text detectors against cached [`OcrOutput`] in sub-millisecond time
 /// (used when switching presets without re-running OCR).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_detectors_on_ocr(
     ocr: &OcrOutput,
     image_width: u32,
     image_height: u32,
     preset: Preset,
     regions: &[Region],
+    custom_rules: &[CustomRule],
     allowlist: &Allowlist,
     padding_px: u32,
 ) -> Vec<Detection> {
     let index = DocumentIndex::from_ocr(ocr);
-    let detectors = default_detectors(regions);
+    let mut detectors = default_detectors(regions);
+    if !custom_rules.is_empty() {
+        detectors.push(Box::new(CustomRulesDetector::compile_lossy(custom_rules)));
+    }
     let mut matches = Vec::new();
 
     for detector in &detectors {

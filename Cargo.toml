@@ -61,6 +61,11 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 # Cross-platform clipboard fallback (GPUI native clipboard used first)
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 
+# Desktop integrations (screen capture, global hotkey, system tray)
+xcap = { version = "0.9.11", default-features = false }
+global-hotkey = "0.11.0"
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
+
 # Pattern matching
 regex = "1.13.2"
 aho-corasick = "1.1.5"

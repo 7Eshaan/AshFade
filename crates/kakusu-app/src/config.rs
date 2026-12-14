@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use kakusu_core::{Allowlist, Preset, RedactionStyle, Region};
+use kakusu_core::{Allowlist, CustomRule, Preset, RedactionStyle, Region};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemeMode;
@@ -24,12 +24,19 @@ pub(crate) struct AppConfig {
     pub(crate) theme: ThemeMode,
     /// Zero-click mode: automatically copy the clean image back to clipboard once detection finishes.
     pub(crate) auto_copy: bool,
+    /// Opt-in tray watcher: automatically detects new screenshots on the clipboard, redacts them,
+    /// and swaps the clean version back in before you paste.
+    pub(crate) auto_watch: bool,
+    /// Brief (< 400 ms) scanline sweep animation when detections appear.
+    pub(crate) scan_animation: bool,
     /// Enabled regional PII packs (India, US, EU).
     pub(crate) regions: Vec<Region>,
     /// Pixel padding around detected secret boxes.
     pub(crate) padding_px: u32,
     /// Exact tokens and domains that should never be redacted.
     pub(crate) allowlist: Allowlist,
+    /// User-defined custom regex rules loaded from TOML.
+    pub(crate) custom_rules: Vec<CustomRule>,
 }
 
 impl Default for AppConfig {
@@ -39,9 +46,12 @@ impl Default for AppConfig {
             preset: Preset::Balanced,
             theme: ThemeMode::Dark,
             auto_copy: false,
+            auto_watch: false,
+            scan_animation: true,
             regions: Vec::new(),
             padding_px: 4,
             allowlist: Allowlist::default(),
+            custom_rules: Vec::new(),
         }
     }
 }

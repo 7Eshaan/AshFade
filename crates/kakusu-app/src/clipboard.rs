@@ -73,6 +73,33 @@ pub(crate) fn write_image(cx: &App, rgb: &RgbImage, clean_png_bytes: &[u8]) -> R
     }
 }
 
+/// Computes a fast 64-bit FNV-1a fingerprint over image dimensions and sampled pixels
+/// so Auto-Watch only processes brand-new clipboard screenshots and never loops on its own output.
+pub(crate) fn image_fingerprint(rgb: &RgbImage) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, byte: u8| {
+        *h ^= u64::from(byte);
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+
+    for b in rgb.width().to_le_bytes() {
+        mix(&mut hash, b);
+    }
+    for b in rgb.height().to_le_bytes() {
+        mix(&mut hash, b);
+    }
+
+    let raw = rgb.as_raw();
+    // Sample up to ~4096 evenly-spaced bytes for O(1) sub-millisecond fingerprinting even on 4K images.
+    let stride = (raw.len() / 4096).max(1);
+    let mut idx = 0;
+    while idx < raw.len() {
+        mix(&mut hash, raw[idx]);
+        idx += stride;
+    }
+    hash
+}
+
 /// Loads an image file from disk (PNG/JPEG/WebP) into RGB8.
 pub(crate) fn load_image_file(path: &Path) -> Result<RgbImage> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;

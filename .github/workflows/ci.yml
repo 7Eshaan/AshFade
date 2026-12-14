@@ -25,7 +25,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev \
+            libclang-dev \
             libfontconfig1-dev \
+            libpipewire-0.3-dev \
             libvulkan-dev \
             libwayland-dev \
             libx11-dev \
@@ -87,7 +89,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev \
+            libclang-dev \
             libfontconfig1-dev \
+            libpipewire-0.3-dev \
             libvulkan-dev \
             libwayland-dev \
             libx11-dev \

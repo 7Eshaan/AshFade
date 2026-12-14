@@ -1,4 +1,5 @@
-//! End-to-end integration tests for the `kakusu` CLI binary (file I/O, JSON report, stdin/stdout pipe).
+//! End-to-end integration tests for the `kakusu` CLI binary:
+//! file I/O, JSON report, stdin/stdout pipe, `kakusu check` CI linter, and custom TOML rules.
 
 use std::fs;
 use std::io::Write;
@@ -69,8 +70,47 @@ fn cli_pipe_stdin_to_stdout_produces_clean_png() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
-    // Verify clean PNG contains no metadata chunks.
     for forbidden in [b"eXIf", b"tEXt", b"iTXt", b"zTXt"] {
         assert!(!output.stdout.windows(4).any(|w| w == forbidden));
     }
+}
+
+#[test]
+fn cli_check_fails_on_leaked_screenshot_and_passes_after_redaction() {
+    // 1. Dirty fixture must exit with code 1.
+    let dirty = Command::new(kakusu_bin())
+        .args(["check", "--json"])
+        .arg(fixture_path())
+        .output()
+        .expect("run kakusu check on dirty fixture");
+    assert_eq!(dirty.status.code(), Some(1));
+    let report: serde_json::Value =
+        serde_json::from_slice(&dirty.stdout).expect("valid check JSON");
+    assert_eq!(report["files_with_secrets"], 1);
+    assert_eq!(report["total_detections"], 5);
+
+    // 2. Redact the fixture to a temporary PNG, then `kakusu check` must pass with exit code 0!
+    let tmp_clean =
+        std::env::temp_dir().join(format!("kakusu_check_clean_{}.png", std::process::id()));
+    let redact = Command::new(kakusu_bin())
+        .arg(fixture_path())
+        .arg("-o")
+        .arg(&tmp_clean)
+        .output()
+        .expect("redact fixture");
+    assert!(redact.status.success());
+
+    let clean = Command::new(kakusu_bin())
+        .args(["check", "--json"])
+        .arg(&tmp_clean)
+        .output()
+        .expect("run kakusu check on clean image");
+    let _ = fs::remove_file(&tmp_clean);
+    assert_eq!(
+        clean.status.code(),
+        Some(0),
+        "expected clean redacted image to pass `kakusu check`, got stdout={} stderr={}",
+        String::from_utf8_lossy(&clean.stdout),
+        String::from_utf8_lossy(&clean.stderr)
+    );
 }

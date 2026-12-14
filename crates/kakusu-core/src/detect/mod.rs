@@ -3,6 +3,7 @@
 pub mod allowlist;
 pub mod checksum;
 pub mod context;
+pub mod custom;
 pub mod entropy;
 pub mod known;
 pub mod pii;
@@ -16,6 +17,7 @@ use crate::ocr::BBox;
 
 pub use allowlist::Allowlist;
 pub use context::ContextDetector;
+pub use custom::{CustomRule, CustomRuleError, CustomRulesDetector};
 pub use entropy::EntropyDetector;
 pub use known::KnownFormatDetector;
 pub use pii::PiiDetector;
@@ -142,4 +144,16 @@ pub fn default_detectors(regions: &[Region]) -> Vec<Box<dyn Detector>> {
         Box::new(RegionalDetector::new(regions.iter().copied())),
         Box::new(EntropyDetector::default()),
     ]
+}
+
+/// Builds the default detector stack plus compiled user-defined [`CustomRule`] patterns.
+pub fn detectors_with_custom(
+    regions: &[Region],
+    custom_rules: &[CustomRule],
+) -> Result<Vec<Box<dyn Detector>>, CustomRuleError> {
+    let mut detectors = default_detectors(regions);
+    if !custom_rules.is_empty() {
+        detectors.push(Box::new(CustomRulesDetector::compile(custom_rules)?));
+    }
+    Ok(detectors)
 }

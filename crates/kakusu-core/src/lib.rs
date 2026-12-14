@@ -17,8 +17,8 @@ pub mod pipeline;
 pub mod redact;
 
 pub use detect::{
-    Allowlist, Confidence, Detection, Detector, Preset, Region, SecretKind, TextMatch,
-    default_detectors,
+    Allowlist, Confidence, CustomRule, CustomRuleError, CustomRulesDetector, Detection, Detector,
+    Preset, Region, SecretKind, TextMatch, default_detectors, detectors_with_custom,
 };
 pub use ocr::{BBox, OcrBackend, OcrError, OcrOutput, TextLine, Word};
 pub use pipeline::{Pipeline, PipelineConfig, PipelineError, PipelineOutput};
