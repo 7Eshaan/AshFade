@@ -1,0 +1,8 @@
+# Dependency cooldown (stabilized in Rust 1.100) mitigates rapid supply-chain
+# attacks by ignoring crate versions published more recently than the window.
+# Existing entries pinned in Cargo.lock remain usable.
+[registry]
+global-min-publish-age = "7 days"
+
+[alias]
+xtask = "run --package xtask --"

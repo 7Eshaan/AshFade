@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+
+# Downloaded OCR model weights (fetched by `cargo xtask fetch-models` with SHA-256 verification)
+/models/*.rten
+/models/*.onnx
+
+# Local IDE / editor artifacts
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Snapshot test pending files
+**/*.snap.new

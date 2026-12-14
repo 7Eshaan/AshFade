@@ -1,0 +1,85 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kakusu-core",
+    "crates/kakusu-ocr",
+    "crates/kakusu-cli",
+    "crates/kakusu-app",
+    "xtask",
+]
+default-members = [
+    "crates/kakusu-core",
+    "crates/kakusu-ocr",
+    "crates/kakusu-cli",
+    "crates/kakusu-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/7Eshaan/Kakusu"
+authors = ["Eshaan"]
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+# Pragmatic allows so pedantic stays high-signal
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+
+[workspace.dependencies]
+# Internal crates
+kakusu-core = { path = "crates/kakusu-core" }
+kakusu-ocr = { path = "crates/kakusu-ocr" }
+
+# UI (pinned together in lockstep; pre-1.0)
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+# Image processing (lean: default-features off, codecs enabled explicitly)
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# CLI & serialization
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
+
+# Errors & logging
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[profile.dev]
+split-debuginfo = "unpacked"
+
+# Compile heavy proc-macros and layout engines with optimizations even in dev
+[profile.dev.package]
+quote = { opt-level = 3 }
+syn = { opt-level = 3 }
+proc-macro2 = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+# Verified against GPUI 0.3.0: catch_unwind is only used in tests and
+# debug_assertions on Windows WndProc (which calls process::abort anyway).
+panic = "abort"

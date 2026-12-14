@@ -1,0 +1,12 @@
+Kakusu (隠す)
+Copyright 2026 Eshaan
+
+This product is dual-licensed under the MIT License and the Apache License,
+Version 2.0.
+
+Third-Party Components and Models
+---------------------------------
+- GPUI (https://github.com/zed-industries/gpui) — Apache-2.0
+- ocrs / rten (https://github.com/robertknight/ocrs) — MIT OR Apache-2.0
+  (Embedded OCR model licenses and SHA-256 checksums will be recorded here in M1
+  when models are pinned via `cargo xtask fetch-models`.)
