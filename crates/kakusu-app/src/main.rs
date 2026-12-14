@@ -5,6 +5,8 @@
 //! Clicking the Dock icon, choosing **Open Kakusu** in the menu bar, or pressing `⌘⇧6`
 //! re-opens the window instantly. Use `⌘Q` / **Quit Kakusu** to exit completely.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod capture;
 mod clipboard;
 mod config;

@@ -1,6 +1,6 @@
 <div align="center">
 
-# 隠す Kakusu
+# Kakusu
 
 **100% offline desktop & CLI tool that automatically finds and irreversibly redacts secrets in screenshots — and puts the clean image back on your clipboard.**
 
@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 
 - On macOS, installs the `kakusu` CLI to `~/.local/bin` and **`Kakusu.app`** (with custom icon) into `/Applications/Kakusu.app`.
 - On Linux, installs `kakusu` and `kakusu-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.2.0` to pin a specific tag.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.2.1` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
@@ -58,22 +58,24 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 irm https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.ps1 | iex
 ```
 
-### Try it in your browser (zero install, 100% client-side WASM)
+### WebAssembly build (100% client-side, zero uploads)
 
-Kakusu's pure-Rust core (`kakusu-core` + `ocrs`/`rten` + `rqrr`) compiles directly to WebAssembly and runs inside a local Web Worker with zero uploads:
+Kakusu's pure-Rust core (`kakusu-core` + `ocrs`/`rten` + `rqrr`) also compiles to WebAssembly and runs inside a local Web Worker with zero uploads:
 
-- **Live demo (GitHub Pages)**: [7eshaan.github.io/Kakusu](https://7eshaan.github.io/Kakusu/) (enabled via [`.github/workflows/pages.yml`](.github/workflows/pages.yml))
-- **Run locally**:
-  ```sh
-  rustup target add wasm32-unknown-unknown
-  cargo install wasm-bindgen-cli --version 0.2.130 --locked
-  cargo xtask build-web
-  python3 -m http.server -d web 8080
-  ```
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo xtask build-web
+python3 -m http.server -d web 8080
+```
 
-### Pre-built binaries (manual download)
+### Direct downloads (`.dmg`, `.exe`, and archives)
 
-Download the latest release archive (`kakusu` + `kakusu-app` + macOS `Kakusu.app`, models embedded) directly from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases) and verify against `SHA256SUMS.txt`.
+Download pre-built desktop apps and CLI archives (with OCR models embedded) directly from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases) and verify against `SHA256SUMS.txt`:
+
+- **macOS**: `Kakusu-<version>-aarch64-apple-darwin.dmg` (Apple Silicon) or `x86_64-apple-darwin.dmg` (Intel) — open and drag `Kakusu.app` to `Applications`
+- **Windows**: `Kakusu-<version>-x86_64-pc-windows-msvc.exe` (standalone desktop app) or `.zip` (desktop app + `kakusu.exe` CLI)
+- **Linux**: `kakusu-<version>-x86_64-unknown-linux-gnu.tar.gz` (`kakusu` + `kakusu-app`)
 
 ### Build from source (Rust 1.100.1+)
 
@@ -243,7 +245,7 @@ Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--r
 | Release binary — `kakusu-app` GPUI desktop app (models embedded) | **23 MB** | < 30 MB |
 | Open network sockets (`lsof`) | **0** | **0** |
 
-> **Honest note on RAM:** Release `kakusu-app` measured ~120 MB RSS on macOS with Metal shaders + both neural OCR models loaded into RAM (above the 80 MB idle tray target; unloading/lazy-loading the `rten` weights when minimized to tray is tracked on the roadmap).
+> **Honest note on RAM:** Release `kakusu-app` measured ~120 MB RSS on macOS with Metal shaders + both neural OCR models kept resident in RAM for instant scanning.
 
 ---
 
@@ -262,7 +264,7 @@ Kakusu/
 │  ├─ kakusu-cli/       # `kakusu` binary (redact, --json, stdin/stdout pipes, `kakusu check`, .kakusu.toml)
 │  ├─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
 │  └─ kakusu-wasm/      # WebAssembly bindings for the 100% in-browser try-it demo (`web/`)
-├─ web/                 # Zero-dependency HTML/CSS/JS + Web Worker demo (GitHub Pages)
+├─ web/                 # Zero-dependency HTML/CSS/JS + Web Worker WASM demo
 ├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, build-web, bundle-macos
 ├─ install.sh           # One-line macOS/Linux installer with SHA-256 verification
 ├─ install.ps1          # One-line Windows PowerShell installer with SHA-256 verification
@@ -270,15 +272,6 @@ Kakusu/
 ├─ docs/launch.md       # X / Show HN / r/rust launch kit
 └─ deny.toml            # Offline & license enforcement
 ```
-
----
-
-## Roadmap
-
-- [x] **v0.1**: Embedded pure-Rust OCR, layered detectors + regional packs, provably irreversible redaction, GPUI 0.3 desktop app (paste/drop/open/save, click-toggle, manual drag boxes, undo/redo, hover explanations, dark/light theme, TOML config), CLI + pipes
-- [x] **v0.2**: `kakusu check` CI/pre-commit linter, `.kakusu.toml` custom rules, draggable Before/After split slider, 360 ms scanline sweep, opt-in Auto-Watch tray mode, global hotkey screen capture, Criterion benchmarks, 3-OS release pipeline
-- [x] **v0.3 (core extras)**: WebAssembly try-it-in-browser demo (`kakusu-wasm` + `web/` + GitHub Pages CI), pure-Rust QR code detection & irreversible redaction (`rqrr`), consistent terminal username/hostname redaction across screenshots
-- [ ] **Future**: Optional native OS OCR (`Apple Vision` / `Windows.Media.Ocr`) and `ort` PaddleOCR backends behind feature flags, tray-mode `rten` weight unloading (`< 80 MB` idle RSS)
 
 ---
 

@@ -92,24 +92,45 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            DMG_STAGE="dmg-stage-${{ matrix.target }}"
+            DMG_NAME="Kakusu-${{ github.ref_name }}-${{ matrix.target }}.dmg"
+            rm -rf "$DMG_STAGE" "$DMG_NAME"
+            mkdir -p "$DMG_STAGE"
+            cp -R "$STAGE/Kakusu.app" "$DMG_STAGE/"
+            ln -s /Applications "$DMG_STAGE/Applications"
+            hdiutil create \
+              -volname "Kakusu" \
+              -srcfolder "$DMG_STAGE" \
+              -ov \
+              -format UDZO \
+              "$DMG_NAME"
+            shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
+          fi
       - name: Package release archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $stage = "kakusu-${{ github.ref_name }}-${{ matrix.target }}"
+          $standaloneExe = "Kakusu-${{ github.ref_name }}-${{ matrix.target }}.exe"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/kakusu.exe" "$stage/"
           Copy-Item "target/${{ matrix.target }}/release/kakusu-app.exe" "$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/kakusu-app.exe" "$standaloneExe"
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE "$stage/"
           Compress-Archive -Path $stage -DestinationPath "$stage.zip"
-          $hash = (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $stage.zip" | Out-File -Encoding ascii "$stage.zip.sha256"
+          $zipHash = (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  $stage.zip" | Out-File -Encoding ascii "$stage.zip.sha256"
+          $exeHash = (Get-FileHash "$standaloneExe" -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  $standaloneExe" | Out-File -Encoding ascii "$standaloneExe.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: |
             kakusu-*.tar.gz*
             kakusu-*.zip*
+            Kakusu-*.dmg*
+            Kakusu-*.exe*
 
   publish-release:
     name: Publish GitHub Release
@@ -122,7 +143,9 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Combine SHA-256 checksums
-        run: cat dist/*.sha256 > dist/SHA256SUMS.txt
+        run: |
+          cat dist/*.sha256 > dist/SHA256SUMS.txt
+          rm -f dist/*.sha256
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
