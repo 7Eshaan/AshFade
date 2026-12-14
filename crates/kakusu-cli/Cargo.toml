@@ -19,7 +19,10 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+image = { workspace = true, features = ["jpeg", "webp"] }
 kakusu-core.workspace = true
 kakusu-ocr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -1,0 +1,172 @@
+//! Context-aware secret detector for `.env`, YAML, JSON, shell exports, and connection URLs.
+//!
+//! Redacts the **value only**, keeping key names (e.g., `DATABASE_PASSWORD=`) and
+//! URL schemes/hosts readable.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::detect::{Confidence, Detector, Preset, SecretKind, TextMatch};
+
+const SENSITIVE_KEY_WORDS: &str = r"(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|PRIVATE|AUTH_?KEY|AUTH_?TOKEN|CLIENT_?SECRET|SIGNING_?KEY|DATABASE_?URL|CONNECTION_?STRING|DSN|KEY)";
+
+/// Matches `.env` / shell `export KEY=value` / YAML `key: value` / JSON `"key": "value"`.
+/// Captures:
+/// - group 1: key name
+/// - group 2: value content (without surrounding quotes)
+static KV_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    let pattern = format!(
+        r#"(?im)(?:^|[\s{{,])(?:export\s+)?["']?([A-Za-z_][A-Za-z0-9_.-]*{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*)["']?\s*(?:=|:)\s*["']?([^\s"',}}\]]{{4,}})["']?"#
+    );
+    Regex::new(&pattern).expect("valid context key-value regex")
+});
+
+/// Matches `scheme://user:pass@host` in URLs and database connection strings.
+/// Captures group 1: `user:pass` (credentials only).
+static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|ftp|sftp|smtp|smtps)://([^/\s:@]+:[^/\s@]+)@[^\s/]+",
+    )
+    .expect("valid URL credentials regex")
+});
+
+/// Values that are obviously placeholders/booleans/variable references rather than real secrets.
+fn is_placeholder_value(val: &str) -> bool {
+    let lower = val.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "true"
+            | "false"
+            | "null"
+            | "none"
+            | "empty"
+            | "todo"
+            | "changeme"
+            | "your_key_here"
+            | "your_api_key"
+            | "your-api-key"
+            | "placeholder"
+            | "redacted"
+            | "xxxx"
+            | "xxxxxxxx"
+    ) || val.starts_with("${")
+        || val.starts_with("$ENV")
+        || val.starts_with('<') && val.ends_with('>')
+}
+
+/// Detects secret values by surrounding key name or URL credential syntax.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ContextDetector;
+
+impl Detector for ContextDetector {
+    fn name(&self) -> &'static str {
+        "context"
+    }
+
+    fn detect(&self, text: &str, preset: Preset) -> Vec<TextMatch> {
+        if preset == Preset::Minimal {
+            return Vec::new();
+        }
+
+        let mut matches = Vec::new();
+
+        for caps in KV_REGEX.captures_iter(text) {
+            let Some(key) = caps.get(1) else { continue };
+            let Some(val) = caps.get(2) else { continue };
+
+            // Avoid false positives on harmless non-secret keys ending in `key` like `primary_key` / `hotkey`.
+            let key_lower = key.as_str().to_ascii_lowercase();
+            if matches!(
+                key_lower.as_str(),
+                "primary_key"
+                    | "foreign_key"
+                    | "sort_key"
+                    | "hotkey"
+                    | "keybinding"
+                    | "keyboard"
+                    | "key"
+            ) {
+                continue;
+            }
+
+            if is_placeholder_value(val.as_str()) {
+                continue;
+            }
+
+            // If the value is a URL/connection string with embedded `user:pass@host`,
+            // let `URL_CREDS_REGEX` below redact only the credentials cleanly.
+            if URL_CREDS_REGEX.is_match(val.as_str()) {
+                continue;
+            }
+
+            matches.push(TextMatch {
+                span: val.start()..val.end(),
+                kind: SecretKind::EnvSecret,
+                confidence: Confidence::Medium,
+                reason: format!("Secret value for key `{}`", key.as_str()),
+            });
+        }
+
+        for caps in URL_CREDS_REGEX.captures_iter(text) {
+            if let Some(creds) = caps.get(1) {
+                matches.push(TextMatch {
+                    span: creds.start()..creds.end(),
+                    kind: SecretKind::EnvSecret,
+                    confidence: Confidence::High,
+                    reason: "Embedded `user:pass` credentials in URL / connection string".into(),
+                });
+            }
+        }
+
+        matches
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContextDetector;
+    use crate::detect::{Detector, Preset};
+
+    #[test]
+    fn redacts_only_value_in_env_json_and_yaml() {
+        let det = ContextDetector;
+
+        let env_line = "export DATABASE_PASSWORD=super_secret_pw_42";
+        let m = det.detect(env_line, Preset::Balanced);
+        assert_eq!(m.len(), 1);
+        assert_eq!(&env_line[m[0].span.clone()], "super_secret_pw_42");
+
+        let json_line = r#"{"api_token": "tok_internal_987654"}"#;
+        let m = det.detect(json_line, Preset::Balanced);
+        assert_eq!(m.len(), 1);
+        assert_eq!(&json_line[m[0].span.clone()], "tok_internal_987654");
+
+        let yaml_line = "signing_secret: yaml_secret_value_123";
+        let m = det.detect(yaml_line, Preset::Balanced);
+        assert_eq!(m.len(), 1);
+        assert_eq!(&yaml_line[m[0].span.clone()], "yaml_secret_value_123");
+    }
+
+    #[test]
+    fn redacts_connection_string_credentials_only() {
+        let det = ContextDetector;
+        let line = "postgres://admin:p4ssw0rd!@db.prod.internal:5432/app";
+        let m = det.detect(line, Preset::Balanced);
+        assert_eq!(m.len(), 1);
+        assert_eq!(&line[m[0].span.clone()], "admin:p4ssw0rd!");
+    }
+
+    #[test]
+    fn skips_placeholders_and_minimal_preset() {
+        let det = ContextDetector;
+        assert_eq!(
+            det.detect("API_SECRET=${MY_VAR}", Preset::Balanced),
+            Vec::new()
+        );
+        assert_eq!(
+            det.detect("API_SECRET=real_secret_123", Preset::Minimal),
+            Vec::new()
+        );
+    }
+}

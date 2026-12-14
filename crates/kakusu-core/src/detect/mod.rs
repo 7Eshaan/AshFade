@@ -1,10 +1,25 @@
 //! Pluggable secret and PII detectors operating on OCR-recovered text.
 
+pub mod allowlist;
+pub mod checksum;
+pub mod context;
+pub mod entropy;
+pub mod known;
+pub mod pii;
+pub mod regional;
+
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ocr::BBox;
+
+pub use allowlist::Allowlist;
+pub use context::ContextDetector;
+pub use entropy::EntropyDetector;
+pub use known::KnownFormatDetector;
+pub use pii::PiiDetector;
+pub use regional::{Region, RegionalDetector};
 
 /// Category of sensitive information detected in a screenshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -116,4 +131,15 @@ pub trait Detector: Send + Sync {
 
     /// Scans `text` and returns all sensitive byte spans found.
     fn detect(&self, text: &str, preset: Preset) -> Vec<TextMatch>;
+}
+
+/// Builds the default layered detector stack (known formats, context, PII, regional, entropy).
+pub fn default_detectors(regions: &[Region]) -> Vec<Box<dyn Detector>> {
+    vec![
+        Box::new(KnownFormatDetector),
+        Box::new(ContextDetector),
+        Box::new(PiiDetector),
+        Box::new(RegionalDetector::new(regions.iter().copied())),
+        Box::new(EntropyDetector::default()),
+    ]
 }

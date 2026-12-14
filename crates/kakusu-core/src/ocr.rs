@@ -82,6 +82,21 @@ pub struct Word {
     pub text: String,
     /// Bounding box in original image coordinates.
     pub bbox: BBox,
+    /// Optional per-character bounding boxes (in the same order as `text.chars()`).
+    /// When populated by backends such as `ocrs`, sub-word redaction uses exact glyph boxes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub char_boxes: Vec<BBox>,
+}
+
+impl Word {
+    /// Convenience constructor for a word without per-character boxes.
+    pub fn new(text: impl Into<String>, bbox: BBox) -> Self {
+        Self {
+            text: text.into(),
+            bbox,
+            char_boxes: Vec::new(),
+        }
+    }
 }
 
 /// A line of recognized words in reading order.

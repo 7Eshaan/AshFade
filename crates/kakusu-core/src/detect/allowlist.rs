@@ -1,0 +1,90 @@
+//! Allowlist rules for values that should never be redacted (e.g., `localhost`, `127.0.0.1`, `example.com`).
+
+use serde::{Deserialize, Serialize};
+
+/// Exact and domain-suffix allowlist applied after detection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allowlist {
+    /// Exact case-insensitive tokens to ignore (e.g., `127.0.0.1`, `localhost`).
+    pub exact: Vec<String>,
+    /// Email / host domain suffixes to ignore (e.g., `example.com`).
+    pub domains: Vec<String>,
+}
+
+impl Default for Allowlist {
+    fn default() -> Self {
+        Self {
+            exact: vec![
+                "127.0.0.1".into(),
+                "0.0.0.0".into(),
+                "::1".into(),
+                "localhost".into(),
+            ],
+            domains: vec![
+                "example.com".into(),
+                "example.org".into(),
+                "example.net".into(),
+            ],
+        }
+    }
+}
+
+impl Allowlist {
+    /// Creates an empty allowlist with no built-in exceptions.
+    pub const fn empty() -> Self {
+        Self {
+            exact: Vec::new(),
+            domains: Vec::new(),
+        }
+    }
+
+    /// Adds an exact case-insensitive value to ignore.
+    pub fn allow_exact(&mut self, value: impl Into<String>) {
+        self.exact.push(value.into());
+    }
+
+    /// Adds a domain suffix (e.g., `mycompany.com`) to ignore in emails and hosts.
+    pub fn allow_domain(&mut self, domain: impl Into<String>) {
+        self.domains.push(domain.into());
+    }
+
+    /// Returns `true` if `matched_text` is covered by this allowlist.
+    pub fn is_allowed(&self, matched_text: &str) -> bool {
+        let trimmed = matched_text.trim();
+        if self
+            .exact
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(trimmed))
+        {
+            return true;
+        }
+
+        // Check domain suffix on emails (`user@domain`) or bare hosts.
+        let candidate_host = trimmed
+            .rsplit_once('@')
+            .map_or(trimmed, |(_, host)| host)
+            .trim_end_matches('.');
+        let lower_host = candidate_host.to_ascii_lowercase();
+
+        self.domains.iter().any(|domain| {
+            let d = domain.to_ascii_lowercase();
+            lower_host == d || lower_host.ends_with(&format!(".{d}"))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Allowlist;
+
+    #[test]
+    fn default_allowlist_ignores_loopback_and_example_domains() {
+        let al = Allowlist::default();
+        assert!(al.is_allowed("127.0.0.1"));
+        assert!(al.is_allowed("LOCALHOST"));
+        assert!(al.is_allowed("alice@example.com"));
+        assert!(al.is_allowed("bob@sub.example.org"));
+        assert!(!al.is_allowed("alice@realcompany.io"));
+        assert!(!al.is_allowed("192.168.1.42"));
+    }
+}

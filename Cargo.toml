@@ -51,18 +51,35 @@ kakusu-ocr = { path = "crates/kakusu-ocr" }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 
+# OCR (pure-Rust default backend, zero C deps)
+ocrs = { version = "0.14.0", default-features = false, features = ["onnx"] }
+rten = { version = "0.28.0", default-features = false, features = ["onnx_format"] }
+
 # Image processing (lean: default-features off, codecs enabled explicitly)
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# Pattern matching
+regex = "1.13.2"
+aho-corasick = "1.1.5"
 
 # CLI & serialization
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+
+# Hashing (xtask model SHA-256 verification)
+sha2 = "0.11.3"
+hex = "0.4.3"
 
 # Errors & logging
 thiserror = "2.0.21"
 anyhow = "1.0.105"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# Testing
+insta = { version = "1.49.0", features = ["json"] }
+proptest = "1.12.0"
 
 [profile.dev]
 split-debuginfo = "unpacked"
@@ -74,6 +91,13 @@ syn = { opt-level = 3 }
 proc-macro2 = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
+rten = { opt-level = 3 }
+rten-gemm = { opt-level = 3 }
+rten-simd = { opt-level = 3 }
+rten-vecmath = { opt-level = 3 }
+rten-imageproc = { opt-level = 3 }
+rten-tensor = { opt-level = 3 }
+ocrs = { opt-level = 3 }
 
 [profile.release]
 opt-level = 3

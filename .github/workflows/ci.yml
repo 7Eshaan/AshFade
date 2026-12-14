@@ -35,6 +35,8 @@ jobs:
             pkg-config
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Fetch pinned OCR models (SHA-256 verified)
+        run: cargo xtask fetch-models
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
@@ -93,6 +95,8 @@ jobs:
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             pkg-config
+      - name: Fetch pinned OCR models (SHA-256 verified)
+        run: cargo xtask fetch-models
       - name: Build CLI & core
         run: cargo build --locked -p kakusu-cli -p kakusu-core -p kakusu-ocr
       - name: Build GPUI app

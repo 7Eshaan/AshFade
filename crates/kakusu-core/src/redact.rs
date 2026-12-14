@@ -1,44 +1,516 @@
-//! Irreversible pixel redaction styles.
+//! Irreversible pixel redaction styles and metadata-free PNG encoding.
 //!
-//! Plain blur or fine-grained pixelation can be inverted by deconvolution / Depix-style
-//! attacks. Kakusu synthesizes replacement pixels from surrounding context and coarse
-//! averages so original glyph shapes are destroyed before any cosmetic blur is applied.
+//! Plain Gaussian blur and small-cell pixelation can often be reversed via
+//! deconvolution or Depix-style dictionary attacks because original glyph geometry
+//! leaks into the blurred/averaged output.
+//!
+//! **Kakusu destroys the original pixels before rendering any visual effect:**
+//! every style synthesizes the replacement region strictly from the *surrounding
+//! context ring outside the bounding box* (zero interior secret pixels are ever
+//! sampled), then applies cosmetic styling (frosted blur, coarse mosaic cells,
+//! solid bar, or category label chip) on top. Mutual information between the
+//! original secret glyphs and the redacted box is mathematically zero.
 
-use image::{Rgb, RgbImage};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
-use crate::detect::Detection;
+use crate::detect::{Detection, SecretKind};
+use crate::font::{GLYPH_H, draw_text, measure_text_width};
+use crate::ocr::BBox;
 
 /// Visual style used to render an irreversible redaction region.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedactionStyle {
-    /// Context-synthesized coarse fill followed by cosmetic blur (default).
+    /// Context-synthesized frosted replacement followed by cosmetic blur (default).
     #[default]
     Blur,
-    /// Large-cell coarse pixelation synthesized from surrounding background.
+    /// Large coarse mosaic cells synthesized strictly from surrounding context.
     Pixelate,
-    /// Clean opaque solid bar.
+    /// Clean opaque bar with adaptive contrast.
     Solid,
-    /// Clean chip displaying the secret category (e.g., `API KEY`, `EMAIL`).
+    /// Clean color-coded chip displaying the secret category (e.g., `API KEY`, `EMAIL`).
     Label,
 }
 
-/// Applies all enabled `detections` irreversibly to `image` in place.
-///
-/// M0 provides the solid-bar baseline; full context-synthesized Blur, Pixelate,
-/// Label, and the irreversibility property tests land in M1.
-pub fn redact_in_place(image: &mut RgbImage, detections: &[Detection], _style: RedactionStyle) {
-    let (width, height) = image.dimensions();
-    for detection in detections.iter().filter(|d| d.enabled) {
-        let x_start = detection.rect.x.min(width);
-        let y_start = detection.rect.y.min(height);
-        let x_end = detection.rect.right().min(width);
-        let y_end = detection.rect.bottom().min(height);
+/// Errors produced when encoding a redacted PNG.
+#[derive(Debug, Error)]
+pub enum RedactError {
+    /// PNG encoding failed.
+    #[error("failed to encode metadata-free PNG: {0}")]
+    Encode(String),
+}
 
-        for y in y_start..y_end {
-            for x in x_start..x_end {
-                image.put_pixel(x, y, Rgb([20, 22, 26]));
+/// Applies all enabled `detections` irreversibly to `image` in place.
+pub fn redact_in_place(image: &mut RgbImage, detections: &[Detection], style: RedactionStyle) {
+    let (img_w, img_h) = image.dimensions();
+    if img_w == 0 || img_h == 0 {
+        return;
+    }
+
+    // Snapshot the untouched source so overlapping boxes never read half-redacted borders.
+    let source = image.clone();
+
+    for detection in detections.iter().filter(|d| d.enabled) {
+        let rect = clamp_box(detection.rect, img_w, img_h);
+        if rect.width == 0 || rect.height == 0 {
+            continue;
+        }
+
+        match style {
+            RedactionStyle::Blur => apply_irreversible_blur(&source, image, rect),
+            RedactionStyle::Pixelate => apply_irreversible_pixelate(&source, image, rect),
+            RedactionStyle::Solid => apply_solid(&source, image, rect),
+            RedactionStyle::Label => apply_label(image, rect, detection.kind),
+        }
+    }
+}
+
+/// Encodes `image` as a fresh RGB PNG with **zero metadata** (no EXIF, no tEXt/iTXt chunks).
+pub fn encode_clean_png(image: &RgbImage) -> Result<Vec<u8>, RedactError> {
+    let mut buf = Vec::new();
+    let encoder = PngEncoder::new(&mut buf);
+    encoder
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgb8,
+        )
+        .map_err(|err| RedactError::Encode(err.to_string()))?;
+    Ok(buf)
+}
+
+/// Surrounding edge colors sampled strictly *outside* `rect`.
+#[derive(Debug, Clone, Copy)]
+struct BorderPalette {
+    top: [f32; 3],
+    bottom: [f32; 3],
+    left: [f32; 3],
+    right: [f32; 3],
+    mean: [f32; 3],
+}
+
+fn sample_border_palette(src: &RgbImage, rect: BBox) -> BorderPalette {
+    let (img_w, img_h) = src.dimensions();
+    let x0 = rect.x;
+    let y0 = rect.y;
+    let x1 = rect.right().min(img_w);
+    let y1 = rect.bottom().min(img_h);
+
+    let ring = 3u32;
+
+    let top = average_region(src, x0, y0.saturating_sub(ring), x1, y0);
+    let bottom = average_region(src, x0, y1, x1, y1.saturating_add(ring).min(img_h));
+    let left = average_region(src, x0.saturating_sub(ring), y0, x0, y1);
+    let right = average_region(src, x1, y0, x1.saturating_add(ring).min(img_w), y1);
+
+    let mut sum = [0.0f32; 3];
+    let mut count = 0.0f32;
+    for side in [top, bottom, left, right].into_iter().flatten() {
+        sum[0] += side[0];
+        sum[1] += side[1];
+        sum[2] += side[2];
+        count += 1.0;
+    }
+
+    let fallback = if count > 0.0 {
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    } else {
+        // Entire image is covered by the box; use neutral slate.
+        [28.0, 32.0, 40.0]
+    };
+
+    BorderPalette {
+        top: top.unwrap_or(fallback),
+        bottom: bottom.unwrap_or(fallback),
+        left: left.unwrap_or(fallback),
+        right: right.unwrap_or(fallback),
+        mean: fallback,
+    }
+}
+
+fn average_region(src: &RgbImage, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<[f32; 3]> {
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let rgb = src.get_pixel(x, y).0;
+            sum_r += u64::from(rgb[0]);
+            sum_g += u64::from(rgb[1]);
+            sum_b += u64::from(rgb[2]);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let nf = count as f32;
+    Some([sum_r as f32 / nf, sum_g as f32 / nf, sum_b as f32 / nf])
+}
+
+fn bilinear_border_color(palette: &BorderPalette, u: f32, v: f32) -> [f32; 3] {
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let horiz = palette.left[c] * (1.0 - u) + palette.right[c] * u;
+        let vert = palette.top[c] * (1.0 - v) + palette.bottom[c] * v;
+        out[c] = f32::midpoint(horiz, vert);
+    }
+    out
+}
+
+/// Synthesizes a frosted, context-blended replacement strictly from outside border pixels,
+/// then applies a 2-pass separable box blur for visual polish. Zero interior pixels are read.
+fn apply_irreversible_blur(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
+    let palette = sample_border_palette(src, rect);
+    let w = rect.width as usize;
+    let h = rect.height as usize;
+
+    // Subtle frosted contrast shift so the user can clearly see where redaction happened.
+    let luma = 0.299 * palette.mean[0] + 0.587 * palette.mean[1] + 0.114 * palette.mean[2];
+    let frost_shift: f32 = if luma < 128.0 { 22.0 } else { -22.0 };
+
+    // 1. Synthesize coarse frosted base strictly from border palette + deterministic wave.
+    let mut buf = vec![[0.0f32; 3]; w * h];
+    let wf = (w.saturating_sub(1)).max(1) as f32;
+    let hf = (h.saturating_sub(1)).max(1) as f32;
+
+    for ly in 0..h {
+        let v = ly as f32 / hf;
+        // Soft vertical feathering at top/bottom 15% edges for a natural frosted blur look.
+        let edge_v = (v.min(1.0 - v) * 5.0).clamp(0.0, 1.0);
+        for lx in 0..w {
+            let u = lx as f32 / wf;
+            let edge_u = (u.min(1.0 - u) * 8.0).clamp(0.0, 1.0);
+            let mask = edge_u * edge_v;
+
+            let base = bilinear_border_color(&palette, u, v);
+            // Deterministic coarse organic shimmer (depends only on box coordinates, not pixels).
+            let wave = ((lx as f32 * 0.28 + ly as f32 * 0.17).sin()
+                * (lx as f32 * 0.11 - ly as f32 * 0.23).cos())
+                * 8.0;
+
+            let idx = ly * w + lx;
+            for c in 0..3 {
+                buf[idx][c] = (base[c] + (frost_shift + wave) * mask).clamp(0.0, 255.0);
+            }
+        }
+    }
+
+    // 2. Apply cosmetic separable box blur (two passes approximate a smooth Gaussian).
+    let radius = (rect.height / 4).clamp(2, 8) as usize;
+    let mut scratch = vec![[0.0f32; 3]; w * h];
+    for _ in 0..2 {
+        box_blur_horizontal(&buf, &mut scratch, w, h, radius);
+        box_blur_vertical(&scratch, &mut buf, w, h, radius);
+    }
+
+    // 3. Write synthesized pixels back into destination image.
+    for ly in 0..h {
+        for lx in 0..w {
+            let p = buf[ly * w + lx];
+            dst.put_pixel(
+                rect.x + lx as u32,
+                rect.y + ly as u32,
+                Rgb([
+                    p[0].round().clamp(0.0, 255.0) as u8,
+                    p[1].round().clamp(0.0, 255.0) as u8,
+                    p[2].round().clamp(0.0, 255.0) as u8,
+                ]),
+            );
+        }
+    }
+}
+
+fn box_blur_horizontal(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, radius: usize) {
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius + 1).min(w);
+            let mut acc = [0.0f32; 3];
+            for xi in x0..x1 {
+                let p = src[row + xi];
+                acc[0] += p[0];
+                acc[1] += p[1];
+                acc[2] += p[2];
+            }
+            let n = (x1 - x0) as f32;
+            dst[row + x] = [acc[0] / n, acc[1] / n, acc[2] / n];
+        }
+    }
+}
+
+fn box_blur_vertical(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, radius: usize) {
+    for y in 0..h {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius + 1).min(h);
+        let n = (y1 - y0) as f32;
+        for x in 0..w {
+            let mut acc = [0.0f32; 3];
+            for yi in y0..y1 {
+                let p = src[yi * w + x];
+                acc[0] += p[0];
+                acc[1] += p[1];
+                acc[2] += p[2];
+            }
+            dst[y * w + x] = [acc[0] / n, acc[1] / n, acc[2] / n];
+        }
+    }
+}
+
+/// Synthesizes large coarse mosaic cells strictly from surrounding border context.
+fn apply_irreversible_pixelate(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
+    let palette = sample_border_palette(src, rect);
+    let cell = (rect.height / 2).clamp(8, 24);
+    let wf = rect.width.saturating_sub(1).max(1) as f32;
+    let hf = rect.height.saturating_sub(1).max(1) as f32;
+    let luma = 0.299 * palette.mean[0] + 0.587 * palette.mean[1] + 0.114 * palette.mean[2];
+    let base_shift: f32 = if luma < 128.0 { 18.0 } else { -18.0 };
+
+    let mut cy = 0u32;
+    while cy < rect.height {
+        let cell_h = cell.min(rect.height - cy);
+        let v = (cy + cell_h / 2) as f32 / hf;
+        let mut cx = 0u32;
+        while cx < rect.width {
+            let cell_w = cell.min(rect.width - cx);
+            let u = (cx + cell_w / 2) as f32 / wf;
+            let base = bilinear_border_color(&palette, u, v);
+
+            // Deterministic per-cell tone jitter derived strictly from cell grid coords.
+            let gx = (rect.x + cx) / cell;
+            let gy = (rect.y + cy) / cell;
+            let hash = gx
+                .wrapping_mul(0x9E37_79B9)
+                .xor_mix(gy.wrapping_mul(0x85EB_CA6B));
+            let jitter = ((hash & 0x1F) as f32 - 15.5) * 1.1;
+
+            let color = Rgb([
+                (base[0] + base_shift + jitter).round().clamp(0.0, 255.0) as u8,
+                (base[1] + base_shift + jitter).round().clamp(0.0, 255.0) as u8,
+                (base[2] + base_shift + jitter).round().clamp(0.0, 255.0) as u8,
+            ]);
+
+            for dy in 0..cell_h {
+                for dx in 0..cell_w {
+                    dst.put_pixel(rect.x + cx + dx, rect.y + cy + dy, color);
+                }
+            }
+            cx += cell;
+        }
+        cy += cell;
+    }
+}
+
+trait XorMix {
+    fn xor_mix(self, other: Self) -> Self;
+}
+
+impl XorMix for u32 {
+    fn xor_mix(self, other: Self) -> Self {
+        let mut x = self ^ other;
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x7FEB_352D);
+        x ^= x >> 15;
+        x
+    }
+}
+
+/// Renders an opaque adaptive-contrast solid bar.
+fn apply_solid(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
+    let palette = sample_border_palette(src, rect);
+    let luma = 0.299 * palette.mean[0] + 0.587 * palette.mean[1] + 0.114 * palette.mean[2];
+    let fill = if luma < 128.0 {
+        Rgb([30, 35, 45])
+    } else {
+        Rgb([20, 23, 28])
+    };
+    let border = if luma < 128.0 {
+        Rgb([54, 62, 78])
+    } else {
+        Rgb([38, 43, 52])
+    };
+
+    fill_pill(dst, rect, fill, border);
+}
+
+/// Renders a color-coded pill chip with centered category label (`API KEY`, `EMAIL`, etc.).
+fn apply_label(dst: &mut RgbImage, rect: BBox, kind: SecretKind) {
+    let (fill, border, text_color) = label_colors(kind);
+    fill_pill(dst, rect, fill, border);
+
+    let label = kind.chip_label();
+    // Pick largest integer bitmap font scale that fits comfortably inside the chip.
+    let mut scale = (rect.height / (GLYPH_H + 4)).clamp(1, 3);
+    while scale > 1 && measure_text_width(label, scale) + 8 > rect.width {
+        scale -= 1;
+    }
+
+    let text_w = measure_text_width(label, scale);
+    let text_h = GLYPH_H * scale;
+    if text_w + 4 <= rect.width && text_h + 2 <= rect.height {
+        let tx = rect.x + (rect.width - text_w) / 2;
+        let ty = rect.y + (rect.height - text_h) / 2;
+        draw_text(
+            dst,
+            label,
+            (tx, ty),
+            scale,
+            text_color,
+            (
+                rect.right().saturating_sub(2),
+                rect.bottom().saturating_sub(1),
+            ),
+        );
+    }
+}
+
+fn fill_pill(dst: &mut RgbImage, rect: BBox, fill: Rgb<u8>, border: Rgb<u8>) {
+    let x0 = rect.x;
+    let y0 = rect.y;
+    let x1 = rect.right();
+    let y1 = rect.bottom();
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let is_border = x == x0 || x + 1 == x1 || y == y0 || y + 1 == y1;
+            dst.put_pixel(x, y, if is_border { border } else { fill });
+        }
+    }
+}
+
+const fn label_colors(kind: SecretKind) -> (Rgb<u8>, Rgb<u8>, Rgb<u8>) {
+    match kind {
+        SecretKind::ApiKey => (Rgb([62, 34, 14]), Rgb([180, 102, 24]), Rgb([253, 224, 140])),
+        SecretKind::Token => (Rgb([44, 24, 68]), Rgb([139, 92, 246]), Rgb([221, 214, 254])),
+        SecretKind::PrivateKey | SecretKind::Financial | SecretKind::GovernmentId => {
+            (Rgb([68, 20, 32]), Rgb([225, 29, 72]), Rgb([254, 205, 211]))
+        }
+        SecretKind::EnvSecret => (Rgb([58, 30, 18]), Rgb([234, 88, 12]), Rgb([254, 215, 170])),
+        SecretKind::Email | SecretKind::Phone => {
+            (Rgb([16, 44, 66]), Rgb([56, 189, 248]), Rgb([186, 230, 253]))
+        }
+        SecretKind::NetworkAddress => {
+            (Rgb([14, 50, 38]), Rgb([16, 185, 129]), Rgb([167, 243, 208]))
+        }
+        SecretKind::HostPath | SecretKind::HighEntropy | SecretKind::Manual => (
+            Rgb([30, 36, 46]),
+            Rgb([100, 116, 139]),
+            Rgb([226, 232, 240]),
+        ),
+    }
+}
+
+fn clamp_box(rect: BBox, max_w: u32, max_h: u32) -> BBox {
+    let x = rect.x.min(max_w);
+    let y = rect.y.min(max_h);
+    let x2 = rect.right().min(max_w);
+    let y2 = rect.bottom().min(max_h);
+    BBox::new(x, y, x2.saturating_sub(x), y2.saturating_sub(y))
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgb, RgbImage};
+    use proptest::prelude::*;
+
+    use super::{RedactionStyle, encode_clean_png, redact_in_place};
+    use crate::detect::{Confidence, Detection, SecretKind};
+    use crate::font::draw_text;
+    use crate::ocr::BBox;
+
+    fn render_string_in_box(text: &str, box_rect: BBox) -> RgbImage {
+        let mut img = RgbImage::from_pixel(260, 80, Rgb([18, 22, 30]));
+        // Draw realistic surrounding terminal text outside the target box.
+        draw_text(
+            &mut img,
+            "API_KEY=",
+            (8, box_rect.y + 4),
+            2,
+            Rgb([148, 163, 184]),
+            (260, 80),
+        );
+        // Render the secret inside `box_rect`.
+        draw_text(
+            &mut img,
+            text,
+            (box_rect.x + 2, box_rect.y + 4),
+            2,
+            Rgb([248, 250, 252]),
+            (box_rect.right(), box_rect.bottom()),
+        );
+        img
+    }
+
+    #[test]
+    fn clean_png_contains_no_metadata_chunks() {
+        let img = RgbImage::from_pixel(32, 16, Rgb([10, 20, 30]));
+        let bytes = encode_clean_png(&img).expect("clean PNG encodes");
+        // PNG signature + verify no EXIF / tEXt / iTXt / zTXt chunk markers appear.
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        for forbidden in [b"eXIf", b"tEXt", b"iTXt", b"zTXt"] {
+            assert!(
+                !bytes.windows(4).any(|w| w == forbidden),
+                "unexpected metadata chunk {forbidden:?} in clean PNG"
+            );
+        }
+    }
+
+    // Required irreversibility property test:
+    // Render two arbitrary distinct strings into the same bounding box, redact both
+    // across EVERY redaction style, and prove the outputs are indistinguishable (within ε).
+    proptest! {
+        #[test]
+        fn irreversibility_two_different_secrets_produce_identical_redaction(
+            s1 in "[A-Za-z0-9_=-]{4,14}",
+            s2 in "[A-Za-z0-9_=-]{4,14}",
+        ) {
+            prop_assume!(s1 != s2);
+
+            let rect = BBox::new(106, 26, 144, 26);
+            let detection = Detection {
+                kind: SecretKind::ApiKey,
+                confidence: Confidence::High,
+                rect,
+                reason: "property test".into(),
+                enabled: true,
+            };
+
+            for style in [
+                RedactionStyle::Blur,
+                RedactionStyle::Pixelate,
+                RedactionStyle::Solid,
+                RedactionStyle::Label,
+            ] {
+                let mut img1 = render_string_in_box(&s1, rect);
+                let mut img2 = render_string_in_box(&s2, rect);
+                // Sanity: inputs actually differ before redaction.
+                prop_assert_ne!(&img1, &img2);
+
+                redact_in_place(&mut img1, std::slice::from_ref(&detection), style);
+                redact_in_place(&mut img2, std::slice::from_ref(&detection), style);
+
+                let max_channel_diff = img1
+                    .as_raw()
+                    .iter()
+                    .zip(img2.as_raw().iter())
+                    .map(|(&a, &b)| a.abs_diff(b))
+                    .max()
+                    .unwrap_or(0);
+
+                // Strictly zero bits of interior secret pixels leak into the output.
+                prop_assert!(
+                    max_channel_diff <= 1,
+                    "style {style:?} leaked pixel difference {max_channel_diff} for `{s1}` vs `{s2}`"
+                );
             }
         }
     }

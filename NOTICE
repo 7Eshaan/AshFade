@@ -8,5 +8,10 @@ Third-Party Components and Models
 ---------------------------------
 - GPUI (https://github.com/zed-industries/gpui) — Apache-2.0
 - ocrs / rten (https://github.com/robertknight/ocrs) — MIT OR Apache-2.0
-  (Embedded OCR model licenses and SHA-256 checksums will be recorded here in M1
-  when models are pinned via `cargo xtask fetch-models`.)
+- ocrs pre-trained OCR models (https://huggingface.co/robertknight/ocrs,
+  trained on HierText and synthetic data) — CC-BY-SA-4.0
+  Pinned SHA-256 checksums:
+  - text-detection.onnx:
+    a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe
+  - text-recognition.onnx:
+    86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5
