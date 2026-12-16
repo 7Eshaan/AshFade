@@ -17,7 +17,7 @@ use kakusu_core::BBox;
 use crate::theme::Palette;
 use crate::worker::rgb_to_render_image;
 use crate::workspace::LaunchAction;
-use crate::{KakusuRuntime, open_or_focus_window};
+use crate::{KakusuRuntime, close_other_capture_overlays, open_or_focus_window};
 
 /// Full-display interactive region-selection overlay view.
 pub(crate) struct CaptureOverlayView {
@@ -50,11 +50,20 @@ impl CaptureOverlayView {
         }
     }
 
-    fn cleanup_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn drop_texture_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finished = true;
         if let Some(tex) = self.render_image.take() {
             cx.drop_image(tex, Some(window));
         }
-        cx.global_mut::<KakusuRuntime>().capture_overlay = None;
+        window.remove_window();
+    }
+
+    fn cleanup_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let my_id = window.window_handle().window_id();
+        if let Some(tex) = self.render_image.take() {
+            cx.drop_image(tex, Some(window));
+        }
+        close_other_capture_overlays(my_id, cx);
         window.remove_window();
     }
 

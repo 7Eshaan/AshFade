@@ -133,6 +133,17 @@ impl OcrsBackend {
             }
         }
 
+        // Merge fragmented lines that `ocrs.find_text_lines` split along the same visual row
+        // (e.g., `Authorization:` + `Bearer` + `<token>`), then rejoin tight/underscore-split tokens.
+        let mut lines = merge_colinear_lines(lines);
+        for line in &mut lines {
+            let rejoined = rejoin_tight_words(std::mem::take(&mut line.words), &work, scale);
+            if let Some(bbox) = rejoined.iter().map(|w| w.bbox).reduce(BBox::union) {
+                line.bbox = bbox;
+            }
+            line.words = rejoined;
+        }
+
         // Keep reading order deterministic (top-to-bottom, then left-to-right).
         lines.sort_by_key(|line| (line.bbox.y, line.bbox.x));
 
@@ -178,10 +189,10 @@ impl OcrBackend for OcrsBackend {
                 h,
                 is_dark,
                 lines = first_pass.lines.len(),
-                "small text height detected; retrying with 2x upscale"
+                "small text or uncertain glyphs detected; retrying with 2x upscale"
             );
             let upscaled = self.recognize_preprocessed(image, 2, is_dark)?;
-            if upscaled.lines.len() >= first_pass.lines.len() {
+            if is_better_ocr_pass(&upscaled, &first_pass) {
                 return Ok(upscaled);
             }
         }
@@ -238,10 +249,7 @@ fn convert_text_line(
         return None;
     }
 
-    // Rejoin words that `ocrs` split mid-token across tight punctuation (`_`, `.`, `:`, `=`).
-    let words = rejoin_tight_words(raw_words);
-
-    let line_bbox = words
+    let line_bbox = raw_words
         .iter()
         .map(|w| w.bbox)
         .reduce(BBox::union)
@@ -259,9 +267,55 @@ fn convert_text_line(
         });
 
     Some(TextLine {
-        words,
+        words: raw_words,
         bbox: line_bbox,
     })
+}
+
+/// Merges `TextLine` fragments that sit on the same visual horizontal row (significant vertical
+/// overlap) so headers like `Authorization: Bearer <token>` or JSON key-value pairs aren't
+/// broken across artificial newlines or out-of-order reading lines.
+fn merge_colinear_lines(mut lines: Vec<TextLine>) -> Vec<TextLine> {
+    if lines.len() <= 1 {
+        return lines;
+    }
+
+    lines.sort_by_key(|line| (line.bbox.y, line.bbox.x));
+    let mut merged: Vec<TextLine> = Vec::with_capacity(lines.len());
+
+    for line in lines {
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|e| lines_share_visual_row(e.bbox, line.bbox))
+        {
+            existing.words.extend(line.words);
+            existing.bbox = existing.bbox.union(line.bbox);
+        } else {
+            merged.push(line);
+        }
+    }
+
+    for line in &mut merged {
+        line.words.sort_by_key(|w| w.bbox.x);
+    }
+    merged
+}
+
+const fn lines_share_visual_row(a: BBox, b: BBox) -> bool {
+    let y0 = if a.y > b.y { a.y } else { b.y };
+    let a_bot = a.bottom();
+    let b_bot = b.bottom();
+    let y1 = if a_bot < b_bot { a_bot } else { b_bot };
+    if y1 <= y0 {
+        return false;
+    }
+    let overlap = y1 - y0;
+    let min_h = if a.height < b.height {
+        a.height
+    } else {
+        b.height
+    };
+    overlap.saturating_mul(2) >= min_h
 }
 
 /// Estimates whether the image is predominantly dark-themed (e.g., dark terminal / IDE)
@@ -296,8 +350,9 @@ fn is_dark_mode_image(image: &RgbImage) -> bool {
 
 /// Rejoins adjacent OCR words on the same line when their horizontal pixel gap is smaller
 /// than a real space character — preventing `ocrs` from splitting URLs, emails, and
-/// `KEY=value` secrets at `.`, `:`, or `_`.
-fn rejoin_tight_words(words: Vec<Word>) -> Vec<Word> {
+/// `KEY=value` secrets at `.`, `:`, or `_`. Also inspects preprocessed dark-on-light pixels
+/// in single-character gaps to reconstruct underscores (`_`) that `ocrs` dropped at the baseline.
+fn rejoin_tight_words(words: Vec<Word>, work: &RgbImage, scale: u32) -> Vec<Word> {
     if words.len() <= 1 {
         return words;
     }
@@ -317,6 +372,7 @@ fn rejoin_tight_words(words: Vec<Word>) -> Vec<Word> {
     // When `ocrs` breaks a URL/email/key across `.`, `:`, `/`, `_`, `=`, or `@`,
     // the reported gap can be up to ~1.8 * char_width even with no real space.
     let connector_gap = (median_char_w * 180) / 100;
+    let underscore_max_gap = (median_char_w * 165) / 100;
 
     let mut merged: Vec<Word> = Vec::with_capacity(words.len());
     for word in words {
@@ -333,11 +389,104 @@ fn rejoin_tight_words(words: Vec<Word>) -> Vec<Word> {
                 prev.char_boxes.extend(word.char_boxes);
                 continue;
             }
+
+            if gap > tight_gap
+                && gap <= underscore_max_gap
+                && gap_has_baseline_underscore(prev.bbox, word.bbox, work, scale)
+            {
+                let gap_box = BBox::new(
+                    prev.bbox.right(),
+                    prev.bbox.y.min(word.bbox.y),
+                    gap,
+                    prev.bbox.height.max(word.bbox.height),
+                );
+                prev.text.push('_');
+                prev.char_boxes.push(gap_box);
+                prev.text.push_str(&word.text);
+                prev.bbox = prev.bbox.union(word.bbox);
+                prev.char_boxes.extend(word.char_boxes);
+                continue;
+            }
         }
         merged.push(word);
     }
 
     merged
+}
+
+/// Checks whether the horizontal pixel gap between `left` and `right` contains a dropped
+/// baseline underscore (`_`) in the dark-on-light preprocessed image `work`: ink along the
+/// bottom baseline strip with empty whitespace above it.
+fn gap_has_baseline_underscore(left: BBox, right: BBox, work: &RgbImage, scale: u32) -> bool {
+    let scale = scale.max(1);
+    let (img_w, img_h) = work.dimensions();
+    // Inset 1 logical pixel from each side so overhanging neighbor strokes (e.g. `t`, `f`)
+    // don't register as upper ink inside the gap.
+    let raw_gx0 = left.right().saturating_mul(scale).min(img_w);
+    let raw_gx1 = right.x.saturating_mul(scale).min(img_w);
+    let inset = scale.min(raw_gx1.saturating_sub(raw_gx0) / 4);
+    let gx0 = raw_gx0.saturating_add(inset);
+    let gx1 = raw_gx1.saturating_sub(inset);
+    if gx1 <= gx0.saturating_add(2) {
+        return false;
+    }
+
+    let top = left.y.min(right.y).saturating_mul(scale).min(img_h);
+    let bot = left
+        .bottom()
+        .max(right.bottom())
+        .saturating_mul(scale)
+        .min(img_h);
+    let h = bot.saturating_sub(top);
+    if h < 6 {
+        return false;
+    }
+
+    let upper_end = top + (h * 60) / 100;
+    let base_start = top + (h * 68) / 100;
+    let base_end = (bot + 4 * scale).min(img_h);
+    if base_end <= base_start {
+        return false;
+    }
+
+    let total_cols = gx1 - gx0;
+    let mut upper_ink_cols = 0u32;
+    let mut base_ink_cols = 0u32;
+
+    for x in gx0..gx1 {
+        let mut has_upper = false;
+        for y in top..upper_end {
+            let p = work.get_pixel(x, y).0;
+            let luma =
+                (u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000;
+            if luma < 175 {
+                has_upper = true;
+                break;
+            }
+        }
+        if has_upper {
+            upper_ink_cols += 1;
+        }
+
+        let mut has_base = false;
+        for y in base_start..base_end {
+            let p = work.get_pixel(x, y).0;
+            let luma =
+                (u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000;
+            if luma < 190 {
+                has_base = true;
+                break;
+            }
+        }
+        if has_base {
+            base_ink_cols += 1;
+        }
+    }
+
+    // Underscore spans >= 45% of the gap width along the baseline while leaving the upper band
+    // mostly empty (allowing up to 35% for adjacent glyph crossbars like `t`, `f`, `T` overhanging
+    // into the edge of the gap).
+    base_ink_cols * 100 >= total_cols * 45 && upper_ink_cols * 100 <= total_cols * 35
 }
 
 const fn is_token_connector(ch: char) -> bool {
@@ -356,9 +505,40 @@ fn should_retry_upscaled(output: &OcrOutput) -> bool {
         return true;
     }
 
+    // If `ocrs` emitted replacement `?` characters inside alphanumeric tokens (low-confidence
+    // glyphs at 1x resolution), retrying at 2x CatmullRom upscale frequently recovers them.
+    if count_uncertain_glyphs(output) >= 2 {
+        return true;
+    }
+
     heights.sort_unstable();
     let median = heights[heights.len() / 2];
     median < 14
+}
+
+fn is_better_ocr_pass(candidate: &OcrOutput, baseline: &OcrOutput) -> bool {
+    let cand_q = count_uncertain_glyphs(candidate);
+    let base_q = count_uncertain_glyphs(baseline);
+    if cand_q != base_q {
+        return cand_q < base_q;
+    }
+    candidate.lines.len() >= baseline.lines.len()
+}
+
+fn count_uncertain_glyphs(output: &OcrOutput) -> usize {
+    output
+        .lines
+        .iter()
+        .flat_map(|line| line.words.iter())
+        .map(|w| {
+            // Skip real URL query markers (`?` followed by `key=`); count uncertain `?` glyphs.
+            if w.text.contains("://") {
+                0
+            } else {
+                w.text.bytes().filter(|&b| b == b'?').count()
+            }
+        })
+        .sum()
 }
 
 fn rect_to_bbox(

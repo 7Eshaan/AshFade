@@ -65,10 +65,15 @@ pub(crate) mod app_actions {
         [
             PasteImage,
             CopyCleanImage,
+            CopyAndHide,
             SavePng,
             OpenFile,
             Undo,
             Redo,
+            StyleBlur,
+            StylePixelate,
+            StyleSolid,
+            StyleLabel,
             TogglePreview,
             ToggleSplit,
             CaptureScreen,
@@ -83,8 +88,9 @@ pub(crate) mod app_actions {
 }
 
 use app_actions::{
-    CaptureScreen, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo, SavePng,
-    TogglePreview, ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
+    CaptureScreen, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo,
+    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, TogglePreview, ToggleSettings,
+    ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Active display mode for the screenshot canvas.
@@ -711,7 +717,16 @@ impl KakusuWorkspace {
     }
 
     fn handle_copy_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.copy_clean_with_prefix("Copied clean PNG", true, window, cx);
+        let _ = self.copy_clean_with_prefix("Copied clean PNG", true, window, cx);
+    }
+
+    fn handle_copy_and_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.copy_clean_with_prefix("Copied clean PNG", true, window, cx) {
+            #[cfg(target_os = "windows")]
+            window.minimize_window();
+            #[cfg(not(target_os = "windows"))]
+            cx.hide();
+        }
     }
 
     fn copy_clean_with_prefix(
@@ -720,14 +735,14 @@ impl KakusuWorkspace {
         animate_tray: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(session) = self.session.as_ref() else {
             self.show_toast("Paste a screenshot first", true, window, cx);
-            return;
+            return false;
         };
         if self.is_scanning {
             self.show_toast("Still scanning — one moment", false, window, cx);
-            return;
+            return false;
         }
 
         let enabled_count = session.detections.iter().filter(|d| d.enabled).count();
@@ -749,16 +764,19 @@ impl KakusuWorkspace {
                             format!("{prefix} · {enabled_count} hidden · metadata stripped")
                         };
                         self.show_toast(msg, false, window, cx);
+                        true
                     }
                     Err(err) => {
                         tracing::error!(?err, "failed to write image to clipboard");
                         self.show_toast(format!("Clipboard write failed: {err}"), true, window, cx);
+                        false
                     }
                 }
             }
             Err(err) => {
                 tracing::error!(?err, "failed to encode clean PNG");
                 self.show_toast(format!("PNG encode failed: {err}"), true, window, cx);
+                false
             }
         }
     }
@@ -3586,6 +3604,74 @@ impl KakusuWorkspace {
                     ),
             )
     }
+    fn attach_workspace_actions(el: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        el.on_action(cx.listener(|this, _: &PasteImage, window, cx| {
+            this.handle_paste(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CopyCleanImage, window, cx| {
+            this.handle_copy_clean(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CopyAndHide, window, cx| {
+            this.handle_copy_and_hide(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &StyleBlur, window, cx| {
+            this.handle_set_style(RedactionStyle::Blur, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &StylePixelate, window, cx| {
+            this.handle_set_style(RedactionStyle::Pixelate, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &StyleSolid, window, cx| {
+            this.handle_set_style(RedactionStyle::Solid, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &StyleLabel, window, cx| {
+            this.handle_set_style(RedactionStyle::Label, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SavePng, window, cx| {
+            this.handle_save_png(window, cx);
+        }))
+        .on_action(cx.listener(|_, _: &OpenFile, window, cx| {
+            Self::handle_open_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Undo, window, cx| {
+            this.handle_undo(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Redo, window, cx| {
+            this.handle_redo(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
+            if this.session.is_some() {
+                let next = match this.view_mode {
+                    ViewMode::Original => ViewMode::Redacted,
+                    ViewMode::Redacted | ViewMode::Split => ViewMode::Original,
+                };
+                this.handle_set_view_mode(next, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| {
+            this.handle_toggle_split(cx);
+        }))
+        .on_action(cx.listener(|_, _: &CaptureScreen, _, cx| {
+            Self::handle_capture_screen(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+            this.handle_zoom_in(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+            this.handle_zoom_out(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+            this.handle_zoom_reset(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| {
+            this.handle_toggle_settings(cx);
+        }))
+        .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
+            this.handle_escape(window, cx);
+        }))
+        .on_action(cx.listener(|_, _: &Quit, _, cx| {
+            cx.quit();
+        }))
+    }
 }
 
 impl Render for KakusuWorkspace {
@@ -3598,7 +3684,7 @@ impl Render for KakusuWorkspace {
             Self::render_empty_state(&pal, cx).into_any_element()
         };
 
-        div()
+        let root = div()
             .key_context("KakusuWorkspace")
             .track_focus(&self.focus_handle)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -3620,58 +3706,9 @@ impl Render for KakusuWorkspace {
                         cx.notify();
                     }
                 }),
-            )
-            .on_action(cx.listener(|this, _: &PasteImage, window, cx| {
-                this.handle_paste(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CopyCleanImage, window, cx| {
-                this.handle_copy_clean(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SavePng, window, cx| {
-                this.handle_save_png(window, cx);
-            }))
-            .on_action(cx.listener(|_, _: &OpenFile, window, cx| {
-                Self::handle_open_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                this.handle_undo(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                this.handle_redo(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
-                if this.session.is_some() {
-                    let next = match this.view_mode {
-                        ViewMode::Original => ViewMode::Redacted,
-                        ViewMode::Redacted | ViewMode::Split => ViewMode::Original,
-                    };
-                    this.handle_set_view_mode(next, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| {
-                this.handle_toggle_split(cx);
-            }))
-            .on_action(cx.listener(|_, _: &CaptureScreen, _, cx| {
-                Self::handle_capture_screen(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                this.handle_zoom_in(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                this.handle_zoom_out(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
-                this.handle_zoom_reset(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| {
-                this.handle_toggle_settings(cx);
-            }))
-            .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
-                this.handle_escape(window, cx);
-            }))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| {
-                cx.quit();
-            }))
+            );
+
+        Self::attach_workspace_actions(root, cx)
             .relative()
             .flex()
             .flex_col()

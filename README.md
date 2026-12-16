@@ -100,7 +100,8 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | Shortcut | Action |
 |---|---|
 | `⌘V` / `Ctrl+V` | Paste screenshot from clipboard (or drag & drop PNG/JPEG/WebP anywhere) |
-| `Enter` | Irreversibly redact & copy clean, metadata-free PNG back to clipboard |
+| `Enter` / `Shift+Enter` | Irreversibly redact & copy clean, metadata-free PNG to clipboard (`Shift+Enter` copies & hides Kakusu immediately) |
+| `1` / `2` / `3` / `4` | Switch redaction style (`Blur` / `Pixelate` / `Solid` / `Label`) |
 | `Space` | Toggle Before (original) / After (redacted) |
 | `B` | Toggle draggable Before / After split-screen slider |
 | `Click box` | Toggle an individual detection on/off (hover to inspect *why* it was flagged; `Right-click` to add false positives to your allowlist) |
@@ -108,7 +109,7 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `⌘Z` / `⌘⇧Z` | Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z` on Windows/Linux) |
 | `⌘S` / `Ctrl+S` | Save clean metadata-free PNG to disk |
 | `⌘O` / `Ctrl+O` | Open image file |
-| `⌘⇧6` / `Ctrl+Shift+6` | Interactive crosshair region-selection capture (`Enter` for full screen, `Esc` to cancel) |
+| `⌘⇧6` / `Ctrl+Shift+6` | Multi-monitor interactive crosshair region-selection capture (`Enter` for full screen, `Esc` to cancel) |
 | `⌘+` / `⌘-` / `⌘0` | Zoom in / out / fit (`Cmd/Ctrl + Scroll` to zoom, scroll or middle-drag to pan) |
 | `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, Regional PII packs, padding, Allowlist) |
 | `Esc` | Close settings / clear screenshot from memory (press again to hide window to menu bar / Dock; `⌘Q` / `Ctrl+Q` quits) |

@@ -49,6 +49,9 @@ static PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
         "sk-svcacct-",
         "sk-",
         "xai-",
+        "xa?-",
+        "xa1-",
+        "xal-",
         "gsk_",
         "re_",
         "sbp_",
@@ -173,9 +176,9 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             "OpenAI API key (`sk-`)",
             1,
         ),
-        // xAI / Grok API keys
+        // xAI / Grok API keys (tolerates OCR `i` -> `?`/`1`/`l` on monospace fonts)
         (
-            r"\b(xai-[A-Za-z0-9_-]{32,128})\b",
+            r"\b(xa[i1l?]-[A-Za-z0-9_-]{32,128})\b",
             SecretKind::ApiKey,
             Confidence::High,
             "xAI API key (`xai-`)",

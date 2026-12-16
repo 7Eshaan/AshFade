@@ -25,7 +25,7 @@ use std::time::Duration;
 use clap::Parser;
 use gpui::{
     App, Bounds, Global, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, point, prelude::*, px, size,
+    WindowId, WindowKind, WindowOptions, point, prelude::*, px, size,
 };
 use gpui_platform::application;
 
@@ -34,8 +34,9 @@ use crate::config::AppConfig;
 use crate::desktop::{DesktopBridge, DesktopEvent, TRAY_SUCCESS_FRAMES};
 use crate::worker::{OcrEngineHandle, render_redacted_output};
 use crate::workspace::app_actions::{
-    CaptureScreen, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo, SavePng,
-    TogglePreview, ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
+    CaptureScreen, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo,
+    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, TogglePreview, ToggleSettings,
+    ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::workspace::{KakusuWorkspace, LaunchAction};
 
@@ -62,7 +63,7 @@ pub(crate) struct KakusuRuntime {
     pub(crate) config: AppConfig,
     pub(crate) pending_open_files: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) active_window: Option<WindowHandle<KakusuWorkspace>>,
-    pub(crate) capture_overlay: Option<WindowHandle<CaptureOverlayView>>,
+    pub(crate) capture_overlays: Vec<WindowHandle<CaptureOverlayView>>,
     pub(crate) last_watch_seen_hash: Option<u64>,
     pub(crate) last_watch_written_hash: Option<u64>,
     pub(crate) headless_scanning: bool,
@@ -130,7 +131,7 @@ fn main() {
             config: initial_config,
             pending_open_files,
             active_window: None,
-            capture_overlay: None,
+            capture_overlays: Vec::new(),
             last_watch_seen_hash: None,
             last_watch_written_hash: None,
             headless_scanning: false,
@@ -147,12 +148,9 @@ fn main() {
             {
                 runtime.active_window = None;
             }
-            if runtime
-                .capture_overlay
-                .is_some_and(|handle| handle.window_id() == closed_id)
-            {
-                runtime.capture_overlay = None;
-            }
+            runtime
+                .capture_overlays
+                .retain(|handle| handle.window_id() != closed_id);
         })
         .detach();
 
@@ -182,8 +180,14 @@ fn register_menus_and_keybindings(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Paste Screenshot", PasteImage),
             MenuItem::action("Copy Clean Image", CopyCleanImage),
+            MenuItem::action("Copy Clean Image & Hide", CopyAndHide),
         ]),
         Menu::new("View").items(vec![
+            MenuItem::action("Style: Blur", StyleBlur),
+            MenuItem::action("Style: Pixelate", StylePixelate),
+            MenuItem::action("Style: Solid", StyleSolid),
+            MenuItem::action("Style: Label", StyleLabel),
+            MenuItem::separator(),
             MenuItem::action("Toggle Split View", ToggleSplit),
             MenuItem::action("Toggle Original / Redacted", TogglePreview),
             MenuItem::separator(),
@@ -197,6 +201,11 @@ fn register_menus_and_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-v", PasteImage, None),
         KeyBinding::new("ctrl-v", PasteImage, None),
         KeyBinding::new("enter", CopyCleanImage, None),
+        KeyBinding::new("shift-enter", CopyAndHide, None),
+        KeyBinding::new("1", StyleBlur, None),
+        KeyBinding::new("2", StylePixelate, None),
+        KeyBinding::new("3", StyleSolid, None),
+        KeyBinding::new("4", StyleLabel, None),
         KeyBinding::new("cmd-s", SavePng, None),
         KeyBinding::new("ctrl-s", SavePng, None),
         KeyBinding::new("cmd-o", OpenFile, None),
@@ -227,18 +236,38 @@ fn register_menus_and_keybindings(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
-/// Captures the primary display cleanly (hiding Kakusu first if open) and launches the
-/// interactive borderless crosshair region-selection overlay (`⌘⇧6` / `Ctrl+Shift+6`).
-pub(crate) fn start_interactive_capture(cx: &mut App) {
-    if let Some(overlay) = cx.global::<KakusuRuntime>().capture_overlay {
-        let focused = overlay.update(cx, |_, window, cx| {
-            cx.activate(true);
-            window.activate_window();
-        });
-        if focused.is_ok() {
-            return;
+/// Closes and frees GPU textures for every open capture overlay except `caller_id`
+/// (which cleans up and closes itself directly to avoid re-entrant entity borrows).
+pub(crate) fn close_other_capture_overlays(caller_id: WindowId, cx: &mut App) {
+    let others = std::mem::take(&mut cx.global_mut::<KakusuRuntime>().capture_overlays);
+    for handle in others {
+        if handle.window_id() != caller_id {
+            let _ = handle.update(cx, |view, window, cx| {
+                view.drop_texture_and_close(window, cx);
+            });
         }
-        cx.global_mut::<KakusuRuntime>().capture_overlay = None;
+    }
+}
+
+/// Captures every connected display cleanly (hiding Kakusu first if open) and launches
+/// simultaneous borderless crosshair region-selection overlays (`⌘⇧6` / `Ctrl+Shift+6`).
+pub(crate) fn start_interactive_capture(cx: &mut App) {
+    if !cx.global::<KakusuRuntime>().capture_overlays.is_empty() {
+        if let Some(first) = cx
+            .global::<KakusuRuntime>()
+            .capture_overlays
+            .first()
+            .copied()
+        {
+            let focused = first.update(cx, |_, window, cx| {
+                cx.activate(true);
+                window.activate_window();
+            });
+            if focused.is_ok() {
+                return;
+            }
+        }
+        cx.global_mut::<KakusuRuntime>().capture_overlays.clear();
     }
 
     let had_window = cx.global::<KakusuRuntime>().active_window.is_some();
@@ -253,7 +282,7 @@ pub(crate) fn start_interactive_capture(cx: &mut App) {
 
     cx.spawn(async move |cx| {
         if had_window {
-            // Allow OS compositor to complete hiding/minimizing Kakusu before snapping the display.
+            // Allow OS compositor to complete hiding/minimizing Kakusu before snapping displays.
             cx.background_executor()
                 .timer(Duration::from_millis(220))
                 .await;
@@ -261,11 +290,11 @@ pub(crate) fn start_interactive_capture(cx: &mut App) {
 
         let captured = cx
             .background_executor()
-            .spawn(async { capture::capture_primary_screen() })
+            .spawn(async { capture::capture_all_screens() })
             .await;
 
         cx.update(|cx| match captured {
-            Ok(rgb) => open_capture_overlay(rgb, had_window, cx),
+            Ok(monitors) => open_capture_overlays(monitors, had_window, cx),
             Err(err) => {
                 tracing::error!(?err, "screen capture failed");
                 open_or_focus_window(LaunchAction::ShowError(err.to_string()), cx);
@@ -275,45 +304,84 @@ pub(crate) fn start_interactive_capture(cx: &mut App) {
     .detach();
 }
 
-fn open_capture_overlay(captured: image::RgbImage, restore_on_cancel: bool, cx: &mut App) {
-    let primary = cx.primary_display();
-    let display_id = primary.as_ref().map(|d| d.id());
-    let bounds = primary.as_ref().map_or_else(
-        || Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))),
-        |d| d.bounds(),
-    );
+fn open_capture_overlays(
+    monitors: Vec<capture::CapturedMonitor>,
+    restore_on_cancel: bool,
+    cx: &mut App,
+) {
+    let displays = cx.displays();
+    let primary_id = cx.primary_display().map(|d| d.id());
+    let mut used = vec![false; monitors.len()];
+    let mut targets = Vec::new();
 
-    let open_task = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id,
-            ..Default::default()
-        },
-        move |window, cx| {
-            cx.new(|cx| {
-                let focus_handle = cx.focus_handle();
-                focus_handle.focus(window, cx);
-                CaptureOverlayView::new(focus_handle, captured, restore_on_cancel)
-            })
-        },
-    );
-
-    cx.spawn(async move |cx| {
-        if let Ok(handle) = open_task.await {
-            cx.update(|cx| {
-                cx.global_mut::<KakusuRuntime>().capture_overlay = Some(handle);
-                cx.activate(true);
-            });
+    if displays.is_empty() {
+        if let Some(mon) = monitors.into_iter().next() {
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)));
+            targets.push((None, bounds, mon.image));
         }
-    })
-    .detach();
+    } else {
+        for display in &displays {
+            let bounds = display.bounds();
+            let is_primary = primary_id.is_some_and(|pid| pid == display.id());
+            let rect = (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            );
+            if let Some(idx) = capture::match_monitor_index(&monitors, &used, rect, is_primary) {
+                used[idx] = true;
+                targets.push((Some(display.id()), bounds, monitors[idx].image.clone()));
+            }
+        }
+        // Fallback if GPUI reported displays that didn't match: open primary capture.
+        if targets.is_empty()
+            && let Some(mon) = monitors.into_iter().next()
+        {
+            let primary = cx.primary_display();
+            let bounds = primary.as_ref().map_or_else(
+                || Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))),
+                |d| d.bounds(),
+            );
+            targets.push((primary.map(|d| d.id()), bounds, mon.image));
+        }
+    }
+
+    for (display_id, bounds, image) in targets {
+        let open_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                focus: true,
+                show: true,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                display_id,
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let focus_handle = cx.focus_handle();
+                    focus_handle.focus(window, cx);
+                    CaptureOverlayView::new(focus_handle, image, restore_on_cancel)
+                })
+            },
+        );
+
+        cx.spawn(async move |cx| {
+            if let Ok(handle) = open_task.await {
+                cx.update(|cx| {
+                    cx.global_mut::<KakusuRuntime>()
+                        .capture_overlays
+                        .push(handle);
+                    cx.activate(true);
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 /// Focuses the existing Kakusu window if open, or opens a fresh window reusing the warm OCR engine.
