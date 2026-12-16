@@ -8,7 +8,7 @@
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 /// Number of smooth frames in the menu bar scanning sweep animation.
@@ -39,6 +39,7 @@ pub(crate) struct DesktopBridge {
     menu_capture_id: MenuId,
     menu_autowatch_id: MenuId,
     menu_quit_id: MenuId,
+    autowatch_item: CheckMenuItem,
     idle_icon: Option<Icon>,
     watching_icon: Option<Icon>,
     scan_frames: Vec<Icon>,
@@ -47,7 +48,7 @@ pub(crate) struct DesktopBridge {
 
 impl DesktopBridge {
     /// Attempts to initialize the system tray and global capture hotkey (`Cmd/Ctrl+Shift+6`).
-    pub(crate) fn init() -> Self {
+    pub(crate) fn init(initial_auto_watch: bool) -> Self {
         let menu = Menu::new();
         let show_item = MenuItem::new("Open Kakusu", true, None);
         let capture_item = MenuItem::new(
@@ -59,7 +60,8 @@ impl DesktopBridge {
             true,
             None,
         );
-        let autowatch_item = MenuItem::new("Toggle Auto-Watch Clipboard", true, None);
+        let autowatch_item =
+            CheckMenuItem::new("Auto-Watch Clipboard", true, initial_auto_watch, None);
         let quit_item = MenuItem::new("Quit Kakusu", true, None);
 
         let menu_show_id = show_item.id().clone();
@@ -111,6 +113,7 @@ impl DesktopBridge {
             menu_capture_id,
             menu_autowatch_id,
             menu_quit_id,
+            autowatch_item,
             idle_icon,
             watching_icon,
             scan_frames,
@@ -149,8 +152,10 @@ impl DesktopBridge {
         events
     }
 
-    /// Sets the tray icon to its resting state (plain idle or Auto-Watch jade-armed badge).
+    /// Sets the tray icon to its resting state (plain idle or Auto-Watch jade-armed badge)
+    /// and keeps the tray menu checkmark synchronized.
     pub(crate) fn set_resting_icon(&self, watching: bool) {
+        self.autowatch_item.set_checked(watching);
         if let Some(tray) = self.tray.as_ref() {
             let icon = if watching {
                 self.watching_icon.as_ref()
@@ -161,6 +166,11 @@ impl DesktopBridge {
                 let _ = tray.set_icon(Some(icon.clone()));
             }
         }
+    }
+
+    /// Synchronizes the Auto-Watch menu item checkmark even while a scan animation is playing.
+    pub(crate) fn set_auto_watch_checked(&self, watching: bool) {
+        self.autowatch_item.set_checked(watching);
     }
 
     /// Displays frame `frame % TRAY_SCAN_FRAMES` of the vermilion laser-sweep menu bar animation.

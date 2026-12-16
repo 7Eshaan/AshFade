@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,6 +48,8 @@ pub(crate) enum LaunchAction {
     CaptureScreen,
     /// Open and scan a specific image path from disk.
     OpenFile(PathBuf),
+    /// Load an already-captured RGB frame directly (used by headless screen capture).
+    LoadedImage(RgbImage),
 }
 
 /// Critically-damped spring (`zeta ≈ 1.0`, zero bounce/overshoot, settles in ~220 ms)
@@ -169,7 +171,7 @@ impl KakusuWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let config = AppConfig::load();
+        let config = cx.global::<KakusuRuntime>().config.clone();
         desktop.set_resting_icon(config.auto_watch);
 
         let watch_task = Self::spawn_auto_watch_loop(window, cx);
@@ -207,11 +209,9 @@ impl KakusuWorkspace {
         match launch_action {
             LaunchAction::None => {}
             LaunchAction::Paste => workspace.handle_paste(window, cx),
-            LaunchAction::CaptureScreen => workspace.handle_capture_screen(window, cx),
-            LaunchAction::OpenFile(path) => match clipboard::load_image_file(&path) {
-                Ok(rgb) => workspace.load_image(rgb, false, window, cx),
-                Err(err) => workspace.show_toast(format!("Open failed: {err}"), true, window, cx),
-            },
+            LaunchAction::CaptureScreen => Self::handle_capture_screen(window, cx),
+            LaunchAction::OpenFile(path) => workspace.handle_open_path(&path, window, cx),
+            LaunchAction::LoadedImage(rgb) => workspace.load_captured_image(rgb, window, cx),
         }
 
         workspace
@@ -262,6 +262,21 @@ impl KakusuWorkspace {
         }
     }
 
+    const fn monospace_font() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "Menlo"
+        } else if cfg!(target_os = "windows") {
+            "Consolas"
+        } else {
+            "monospace"
+        }
+    }
+
+    fn persist_config(&self, cx: &mut Context<Self>) {
+        self.config.save();
+        cx.global_mut::<KakusuRuntime>().config = self.config.clone();
+    }
+
     const fn style_index(style: RedactionStyle) -> usize {
         match style {
             RedactionStyle::Blur => 0,
@@ -287,7 +302,7 @@ impl KakusuWorkspace {
         }
     }
 
-    fn handle_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn handle_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match clipboard::read_image(cx) {
             Ok(rgb) => {
                 self.last_watch_seen_hash = Some(clipboard::image_fingerprint(&rgb));
@@ -305,16 +320,50 @@ impl KakusuWorkspace {
         }
     }
 
-    pub(crate) fn handle_capture_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_toast("Capturing display…", false, window, cx);
+    pub(crate) fn handle_open_path(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match clipboard::load_image_file(path) {
+            Ok(rgb) => self.load_image(rgb, false, window, cx),
+            Err(err) => self.show_toast(format!("Open failed: {err}"), true, window, cx),
+        }
+    }
+
+    pub(crate) fn load_captured_image(
+        &mut self,
+        rgb: RgbImage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_image(rgb, false, window, cx);
+    }
+
+    pub(crate) fn handle_capture_screen(window: &mut Window, cx: &mut Context<Self>) {
+        // Hide Kakusu out of the way so screen capture never snaps Kakusu's own window.
+        #[cfg(target_os = "windows")]
+        window.minimize_window();
+        #[cfg(not(target_os = "windows"))]
+        cx.hide();
+
         cx.spawn_in(window, async move |this, cx| {
+            // Brief settle delay so the OS compositor completes hiding the window before capture.
+            cx.background_executor()
+                .timer(Duration::from_millis(220))
+                .await;
             let captured = cx
                 .background_executor()
                 .spawn(async { capture::capture_primary_screen() })
                 .await;
-            let _ = this.update_in(cx, |view, window, cx| match captured {
-                Ok(rgb) => view.load_image(rgb, false, window, cx),
-                Err(err) => view.show_toast(format!("{err}"), true, window, cx),
+            let _ = this.update_in(cx, |view, window, cx| {
+                cx.activate(true);
+                window.activate_window();
+                match captured {
+                    Ok(rgb) => view.load_image(rgb, false, window, cx),
+                    Err(err) => view.show_toast(format!("{err}"), true, window, cx),
+                }
             });
         })
         .detach();
@@ -788,7 +837,7 @@ impl KakusuWorkspace {
             return;
         }
         self.config.style = style;
-        self.config.save();
+        self.persist_config(cx);
         self.rebuild_redacted_preview(window, cx);
     }
 
@@ -797,7 +846,7 @@ impl KakusuWorkspace {
             return;
         }
         self.config.preset = preset;
-        self.config.save();
+        self.persist_config(cx);
         if let Some(session) = self.session.as_mut()
             && let Some(ocr) = session.ocr.as_ref()
         {
@@ -841,14 +890,16 @@ impl KakusuWorkspace {
 
     fn handle_toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.config.theme = self.config.theme.toggle();
-        self.config.save();
+        self.persist_config(cx);
         cx.notify();
     }
 
     pub(crate) fn handle_toggle_auto_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config.auto_watch = !self.config.auto_watch;
-        self.config.save();
-        if !self.is_scanning {
+        self.persist_config(cx);
+        if self.is_scanning {
+            self.desktop.set_auto_watch_checked(self.config.auto_watch);
+        } else {
             self.desktop.set_resting_icon(self.config.auto_watch);
         }
         if self.config.auto_watch {
@@ -1045,10 +1096,11 @@ impl KakusuWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.toast_generation = self.toast_generation.wrapping_add(1);
+        let generation = self.toast_generation;
         self.toast = Some(Toast {
             message: message.into(),
             is_error,
-            generation: self.toast_generation,
+            generation,
         });
         cx.notify();
 
@@ -1057,8 +1109,14 @@ impl KakusuWorkspace {
                 .timer(Duration::from_millis(2400))
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.toast = None;
-                cx.notify();
+                if view
+                    .toast
+                    .as_ref()
+                    .is_some_and(|t| t.generation == generation)
+                {
+                    view.toast = None;
+                    cx.notify();
+                }
             });
         });
         self.toast_task = Some(toast_task);
@@ -1428,8 +1486,8 @@ impl KakusuWorkspace {
                 div()
                     .id("capture-screen-btn")
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.handle_capture_screen(window, cx);
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        Self::handle_capture_screen(window, cx);
                     }))
                     .flex()
                     .items_center()
@@ -1545,7 +1603,7 @@ impl KakusuWorkspace {
                     .items_center()
                     .gap_1p5()
                     .text_size(px(12.5))
-                    .font_family("Menlo")
+                    .font_family(Self::monospace_font())
                     .child(
                         div()
                             .text_color(pal.text_secondary)
@@ -1564,7 +1622,7 @@ impl KakusuWorkspace {
                     .items_center()
                     .gap_1()
                     .text_size(px(12.5))
-                    .font_family("Menlo")
+                    .font_family(Self::monospace_font())
                     .child(
                         div()
                             .text_color(pal.text_secondary)
@@ -1588,7 +1646,7 @@ impl KakusuWorkspace {
                     .items_center()
                     .justify_between()
                     .text_size(px(12.5))
-                    .font_family("Menlo")
+                    .font_family(Self::monospace_font())
                     .child(
                         div()
                             .flex()
@@ -1706,7 +1764,7 @@ impl KakusuWorkspace {
                 "Capture screen",
                 DesktopBridge::capture_hotkey_label().to_string(),
                 pal,
-                Self::handle_capture_screen,
+                |_, window, cx| Self::handle_capture_screen(window, cx),
                 cx,
             ))
     }
@@ -2602,8 +2660,8 @@ impl Render for KakusuWorkspace {
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| {
                 this.handle_toggle_split(cx);
             }))
-            .on_action(cx.listener(|this, _: &CaptureScreen, window, cx| {
-                this.handle_capture_screen(window, cx);
+            .on_action(cx.listener(|_, _: &CaptureScreen, window, cx| {
+                Self::handle_capture_screen(window, cx);
             }))
             .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
                 this.handle_escape(window, cx);

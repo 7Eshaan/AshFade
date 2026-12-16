@@ -18,6 +18,7 @@ mod workspace;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::Parser;
@@ -48,11 +49,16 @@ struct AppArgs {
     file: Option<PathBuf>,
 }
 
+/// Idle timeout before unloading resident `rten` OCR models when running headless in the tray.
+const IDLE_MODEL_UNLOAD_AFTER: Duration = Duration::from_secs(60);
+
 /// App-lifetime state shared across the menu bar tray, global hotkey, headless Auto-Watch,
-/// Dock reopen handler, and any open [`KakusuWorkspace`] window.
+/// Dock reopen / Open-With handler, and any open [`KakusuWorkspace`] window.
 pub(crate) struct KakusuRuntime {
     pub(crate) desktop: Rc<DesktopBridge>,
     pub(crate) engine: OcrEngineHandle,
+    pub(crate) config: AppConfig,
+    pub(crate) pending_open_files: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) active_window: Option<WindowHandle<KakusuWorkspace>>,
     pub(crate) last_watch_seen_hash: Option<u64>,
     pub(crate) last_watch_written_hash: Option<u64>,
@@ -83,16 +89,28 @@ fn main() {
         LaunchAction::None
     };
 
+    let pending_open_files: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+    let open_files_sink = Arc::clone(&pending_open_files);
+
     let app = application();
+    app.on_open_urls(move |urls: Vec<String>| {
+        if let Ok(mut queue) = open_files_sink.lock() {
+            for raw in urls {
+                if let Some(path) = parse_file_url(&raw) {
+                    queue.push(path);
+                }
+            }
+        }
+    });
     app.on_reopen(|cx: &mut App| {
         open_or_focus_window(LaunchAction::None, cx);
     });
 
     app.run(move |cx: &mut App| {
         // Initialize system tray, runtime Dock icon, and global hotkey on the main thread.
-        let desktop = Rc::new(DesktopBridge::init());
-        let engine = OcrEngineHandle::default();
         let initial_config = AppConfig::load();
+        let desktop = Rc::new(DesktopBridge::init(initial_config.auto_watch));
+        let engine = OcrEngineHandle::default();
         desktop.set_resting_icon(initial_config.auto_watch);
 
         // Warm the neural OCR engine once off the UI thread so window opens feel instant.
@@ -106,55 +124,15 @@ fn main() {
         cx.set_global(KakusuRuntime {
             desktop,
             engine,
+            config: initial_config,
+            pending_open_files,
             active_window: None,
             last_watch_seen_hash: None,
             last_watch_written_hash: None,
             headless_scanning: false,
         });
 
-        cx.set_menus(vec![
-            Menu::new("Kakusu").items(vec![MenuItem::action("Quit Kakusu", Quit)]),
-            Menu::new("File").items(vec![
-                MenuItem::action("Open Image…", OpenFile),
-                MenuItem::action("Capture Screen", CaptureScreen),
-                MenuItem::separator(),
-                MenuItem::action("Save Clean PNG…", SavePng),
-            ]),
-            Menu::new("Edit").items(vec![
-                MenuItem::action("Undo", Undo),
-                MenuItem::action("Redo", Redo),
-                MenuItem::separator(),
-                MenuItem::action("Paste Screenshot", PasteImage),
-                MenuItem::action("Copy Clean Image", CopyCleanImage),
-            ]),
-            Menu::new("View").items(vec![
-                MenuItem::action("Toggle Split View", ToggleSplit),
-                MenuItem::action("Toggle Original / Redacted", TogglePreview),
-            ]),
-        ]);
-
-        cx.bind_keys([
-            KeyBinding::new("cmd-v", PasteImage, None),
-            KeyBinding::new("ctrl-v", PasteImage, None),
-            KeyBinding::new("enter", CopyCleanImage, None),
-            KeyBinding::new("cmd-s", SavePng, None),
-            KeyBinding::new("ctrl-s", SavePng, None),
-            KeyBinding::new("cmd-o", OpenFile, None),
-            KeyBinding::new("ctrl-o", OpenFile, None),
-            KeyBinding::new("cmd-z", Undo, None),
-            KeyBinding::new("ctrl-z", Undo, None),
-            KeyBinding::new("cmd-shift-z", Redo, None),
-            KeyBinding::new("ctrl-shift-z", Redo, None),
-            KeyBinding::new("ctrl-y", Redo, None),
-            KeyBinding::new("space", TogglePreview, None),
-            KeyBinding::new("b", ToggleSplit, None),
-            KeyBinding::new("cmd-shift-6", CaptureScreen, None),
-            KeyBinding::new("ctrl-shift-6", CaptureScreen, None),
-            KeyBinding::new("escape", EscapeAction, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("ctrl-q", Quit, None),
-        ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        register_menus_and_keybindings(cx);
 
         // Closing the window frees GPU textures while keeping Kakusu resident in menu bar / Dock.
         cx.on_window_closed(|cx, closed_id| {
@@ -170,26 +148,101 @@ fn main() {
 
         spawn_desktop_event_loop(cx);
         spawn_headless_auto_watch_loop(cx);
+        spawn_idle_model_reaper(cx);
         open_or_focus_window(initial_action, cx);
     });
+}
+
+fn register_menus_and_keybindings(cx: &mut App) {
+    cx.set_menus(vec![
+        Menu::new("Kakusu").items(vec![MenuItem::action("Quit Kakusu", Quit)]),
+        Menu::new("File").items(vec![
+            MenuItem::action("Open Image…", OpenFile),
+            MenuItem::action("Capture Screen", CaptureScreen),
+            MenuItem::separator(),
+            MenuItem::action("Save Clean PNG…", SavePng),
+        ]),
+        Menu::new("Edit").items(vec![
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+            MenuItem::separator(),
+            MenuItem::action("Paste Screenshot", PasteImage),
+            MenuItem::action("Copy Clean Image", CopyCleanImage),
+        ]),
+        Menu::new("View").items(vec![
+            MenuItem::action("Toggle Split View", ToggleSplit),
+            MenuItem::action("Toggle Original / Redacted", TogglePreview),
+        ]),
+    ]);
+
+    cx.bind_keys([
+        KeyBinding::new("cmd-v", PasteImage, None),
+        KeyBinding::new("ctrl-v", PasteImage, None),
+        KeyBinding::new("enter", CopyCleanImage, None),
+        KeyBinding::new("cmd-s", SavePng, None),
+        KeyBinding::new("ctrl-s", SavePng, None),
+        KeyBinding::new("cmd-o", OpenFile, None),
+        KeyBinding::new("ctrl-o", OpenFile, None),
+        KeyBinding::new("cmd-z", Undo, None),
+        KeyBinding::new("ctrl-z", Undo, None),
+        KeyBinding::new("cmd-shift-z", Redo, None),
+        KeyBinding::new("ctrl-shift-z", Redo, None),
+        KeyBinding::new("ctrl-y", Redo, None),
+        KeyBinding::new("space", TogglePreview, None),
+        KeyBinding::new("b", ToggleSplit, None),
+        KeyBinding::new("cmd-shift-6", CaptureScreen, None),
+        KeyBinding::new("ctrl-shift-6", CaptureScreen, None),
+        KeyBinding::new("escape", EscapeAction, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("ctrl-q", Quit, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
 /// Focuses the existing Kakusu window if open, or opens a fresh window reusing the warm OCR engine.
 fn open_or_focus_window(action: LaunchAction, cx: &mut App) {
     if let Some(handle) = cx.global::<KakusuRuntime>().active_window {
+        let mut action_slot = Some(action);
         let updated = handle.update(cx, |view, window, cx| {
-            cx.activate(true);
-            window.activate_window();
-            if matches!(action, LaunchAction::CaptureScreen) {
-                view.handle_capture_screen(window, cx);
+            let act = action_slot.take().unwrap_or(LaunchAction::None);
+            match act {
+                LaunchAction::CaptureScreen => {
+                    // Capture hides Kakusu first so we don't activate before snapping the screen.
+                    KakusuWorkspace::handle_capture_screen(window, cx);
+                }
+                LaunchAction::None => {
+                    cx.activate(true);
+                    window.activate_window();
+                }
+                LaunchAction::Paste => {
+                    cx.activate(true);
+                    window.activate_window();
+                    view.handle_paste(window, cx);
+                }
+                LaunchAction::OpenFile(path) => {
+                    cx.activate(true);
+                    window.activate_window();
+                    view.handle_open_path(&path, window, cx);
+                }
+                LaunchAction::LoadedImage(rgb) => {
+                    cx.activate(true);
+                    window.activate_window();
+                    view.load_captured_image(rgb, window, cx);
+                }
             }
         });
         if updated.is_ok() {
             return;
         }
         cx.global_mut::<KakusuRuntime>().active_window = None;
+        let action = action_slot.unwrap_or(LaunchAction::None);
+        return open_fresh_window(action, cx);
     }
 
+    open_fresh_window(action, cx);
+}
+
+fn open_fresh_window(action: LaunchAction, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1140.0), px(750.0)), cx);
     let desktop = Rc::clone(&cx.global::<KakusuRuntime>().desktop);
     let engine = cx.global::<KakusuRuntime>().engine.clone();
@@ -238,6 +291,15 @@ fn spawn_desktop_event_loop(cx: &App) {
                 for ev in events {
                     handle_desktop_event(ev, cx);
                 }
+
+                let opened_paths: Vec<PathBuf> = cx
+                    .global::<KakusuRuntime>()
+                    .pending_open_files
+                    .lock()
+                    .map_or_default(|mut q| std::mem::take(&mut *q));
+                if let Some(path) = opened_paths.into_iter().last() {
+                    open_or_focus_window(LaunchAction::OpenFile(path), cx);
+                }
             });
         }
     })
@@ -250,7 +312,25 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
             open_or_focus_window(LaunchAction::None, cx);
         }
         DesktopEvent::CaptureScreen => {
-            open_or_focus_window(LaunchAction::CaptureScreen, cx);
+            if cx.global::<KakusuRuntime>().active_window.is_some() {
+                open_or_focus_window(LaunchAction::CaptureScreen, cx);
+            } else {
+                // Capture BEFORE opening the window so Kakusu never appears in its own screenshot.
+                cx.spawn(async move |cx| {
+                    let captured = cx
+                        .background_executor()
+                        .spawn(async { capture::capture_primary_screen() })
+                        .await;
+                    cx.update(|cx| match captured {
+                        Ok(rgb) => open_or_focus_window(LaunchAction::LoadedImage(rgb), cx),
+                        Err(err) => {
+                            tracing::error!(?err, "headless screen capture failed");
+                            open_or_focus_window(LaunchAction::CaptureScreen, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
         }
         DesktopEvent::ToggleAutoWatch => {
             if let Some(handle) = cx.global::<KakusuRuntime>().active_window {
@@ -258,10 +338,12 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
                     view.handle_toggle_auto_watch(window, cx);
                 });
             } else {
-                let mut cfg = AppConfig::load();
-                cfg.auto_watch = !cfg.auto_watch;
-                cfg.save();
-                let watched = cfg.auto_watch;
+                let watched = {
+                    let runtime = cx.global_mut::<KakusuRuntime>();
+                    runtime.config.auto_watch = !runtime.config.auto_watch;
+                    runtime.config.save();
+                    runtime.config.auto_watch
+                };
                 let fp = watched
                     .then(|| clipboard::read_image(cx).ok())
                     .flatten()
@@ -270,7 +352,9 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
                 if let Some(hash) = fp {
                     runtime.last_watch_seen_hash = Some(hash);
                 }
-                if !runtime.headless_scanning {
+                if runtime.headless_scanning {
+                    runtime.desktop.set_auto_watch_checked(watched);
+                } else {
                     runtime.desktop.set_resting_icon(watched);
                 }
             }
@@ -280,6 +364,7 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
 }
 
 /// Runs Auto-Watch silently in the menu bar whenever the user has closed the main window.
+/// Reads live configuration from [`KakusuRuntime`] in memory (zero periodic disk I/O).
 fn spawn_headless_auto_watch_loop(cx: &App) {
     cx.spawn(async move |cx| {
         loop {
@@ -288,11 +373,10 @@ fn spawn_headless_auto_watch_loop(cx: &App) {
                 .await;
             cx.update(|cx| {
                 let runtime = cx.global::<KakusuRuntime>();
-                if runtime.active_window.is_some() || runtime.headless_scanning {
-                    return;
-                }
-                let cfg = AppConfig::load();
-                if !cfg.auto_watch {
+                if runtime.active_window.is_some()
+                    || runtime.headless_scanning
+                    || !runtime.config.auto_watch
+                {
                     return;
                 }
                 let Ok(rgb) = clipboard::read_image(cx) else {
@@ -305,6 +389,7 @@ fn spawn_headless_auto_watch_loop(cx: &App) {
                     return;
                 }
 
+                let cfg = runtime.config.clone();
                 let engine = runtime.engine.clone();
                 let runtime = cx.global_mut::<KakusuRuntime>();
                 runtime.last_watch_seen_hash = Some(fp);
@@ -315,6 +400,62 @@ fn spawn_headless_auto_watch_loop(cx: &App) {
         }
     })
     .detach();
+}
+
+/// Periodically unloads the embedded `rten` neural OCR models after 60 s of inactivity while
+/// running headless in the menu bar so idle tray RAM stays well under the 80 MB budget.
+fn spawn_idle_model_reaper(cx: &App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(15))
+                .await;
+            cx.update(|cx| {
+                let runtime = cx.global::<KakusuRuntime>();
+                if runtime.active_window.is_none() && !runtime.headless_scanning {
+                    runtime.engine.unload_if_idle(IDLE_MODEL_UNLOAD_AFTER);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Converts a macOS `file://...` URL (or raw path string) delivered by Dock drop / *Open With*
+/// into a local [`PathBuf`], percent-decoding UTF-8 sequences cleanly.
+fn parse_file_url(raw: &str) -> Option<PathBuf> {
+    if let Some(rest) = raw.strip_prefix("file://") {
+        let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+        let bytes = stripped.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+            {
+                decoded.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8(decoded).ok().map(PathBuf::from)
+    } else if !raw.contains("://") && !raw.is_empty() {
+        Some(PathBuf::from(raw))
+    } else {
+        None
+    }
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn run_headless_auto_clean(
@@ -378,10 +519,8 @@ fn run_headless_auto_clean(
                 }
             }
             if !play_success {
-                let watching = AppConfig::load().auto_watch;
-                cx.global::<KakusuRuntime>()
-                    .desktop
-                    .set_resting_icon(watching);
+                let runtime = cx.global::<KakusuRuntime>();
+                runtime.desktop.set_resting_icon(runtime.config.auto_watch);
             }
         });
 
@@ -402,11 +541,30 @@ fn run_headless_auto_clean(
             cx.update(|cx| {
                 let runtime = cx.global::<KakusuRuntime>();
                 if !runtime.headless_scanning {
-                    let watching = AppConfig::load().auto_watch;
-                    runtime.desktop.set_resting_icon(watching);
+                    runtime.desktop.set_resting_icon(runtime.config.auto_watch);
                 }
             });
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::parse_file_url;
+
+    #[test]
+    fn parse_file_url_decodes_macos_finder_paths() {
+        assert_eq!(
+            parse_file_url("file:///Users/demo/Desktop/Screen%20Shot%201.png"),
+            Some(PathBuf::from("/Users/demo/Desktop/Screen Shot 1.png"))
+        );
+        assert_eq!(
+            parse_file_url("file://localhost/tmp/test.webp"),
+            Some(PathBuf::from("/tmp/test.webp"))
+        );
+        assert_eq!(parse_file_url("https://example.com/img.png"), None);
+    }
 }

@@ -229,6 +229,16 @@ fn bundle_macos(extra_args: &[String]) -> Result<()> {
     write_macos_icns(&root, &resources_dir.join("Kakusu.icns"))?;
     write_macos_plist(&contents_dir.join("Info.plist"))?;
 
+    // Best-effort ad-hoc codesign so macOS keeps Screen Recording TCC permissions consistent.
+    if let Ok(status) = Command::new("codesign")
+        .args(["--force", "--deep", "--sign", "-"])
+        .arg(&app_dir)
+        .status()
+        && !status.success()
+    {
+        eprintln!("warning: ad-hoc codesign exited with {status} (continuing)");
+    }
+
     println!(
         "bundled macOS app -> {} (launch with `open {}`)",
         app_dir.display(),
@@ -298,6 +308,26 @@ fn write_macos_plist(plist_path: &Path) -> Result<()> {
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Kakusu captures your screen locally to automatically detect and redact secrets offline. Nothing ever leaves your Mac.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Image</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.png</string>
+                <string>public.jpeg</string>
+                <string>org.webmproject.webp</string>
+                <string>public.image</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 "#

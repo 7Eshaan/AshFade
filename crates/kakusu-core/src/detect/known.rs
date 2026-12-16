@@ -22,6 +22,8 @@ static PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new([
         "AKIA",
         "ASIA",
+        "ABIA",
+        "ACCA",
         "ghp_",
         "gho_",
         "ghs_",
@@ -36,6 +38,8 @@ static PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
         "sk_live_",
         "rk_live_",
         "sk_test_",
+        "rk_test_",
+        "whsec_",
         "sk_",
         "rk_",
         "sk ",
@@ -44,24 +48,48 @@ static PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
         "sk-proj-",
         "sk-svcacct-",
         "sk-",
+        "xai-",
+        "gsk_",
+        "re_",
+        "sbp_",
+        "sb_secret_",
+        "lin_api_",
+        "pypi-",
+        "dop_v1_",
+        "doo_v1_",
+        "dor_v1_",
         "AIza",
+        "GOCSPX-",
+        "ya29.",
         "hf_",
         "npm_",
         "SG.",
         "SK",
         "eyJ",
         "BEGIN ",
-        "Bearer ",
-        "bearer ",
     ])
     .expect("valid static prefilter patterns")
 });
 
+/// Case-insensitive prefilter for HTTP headers, webhooks, and connection string keys.
+static CI_PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build([
+            "bearer ",
+            "api-key",
+            "accountkey=",
+            "hooks.slack.com/services/",
+            "/api/webhooks/",
+        ])
+        .expect("valid static case-insensitive prefilter patterns")
+});
+
 static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
     let defs: &[(&str, SecretKind, Confidence, &str, usize)] = &[
-        // AWS Access Key ID
+        // AWS Access Key ID (IAM, STS, AWS Organizations, etc.)
         (
-            r"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b",
+            r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b",
             SecretKind::ApiKey,
             Confidence::High,
             "AWS access key ID (`AKIA`/`ASIA` + 16 chars)",
@@ -106,6 +134,22 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             "Stripe live API key (`sk_live_`/`rk_live_`)",
             1,
         ),
+        // Stripe test keys
+        (
+            r"\b((?:sk|rk)[_ ]?test[_ ]?[0-9A-Za-z]{16,128})\b",
+            SecretKind::ApiKey,
+            Confidence::Medium,
+            "Stripe test API key (`sk_test_`/`rk_test_`)",
+            1,
+        ),
+        // Stripe webhook signing secret
+        (
+            r"\b(whsec_[A-Za-z0-9]{24,128})\b",
+            SecretKind::Token,
+            Confidence::High,
+            "Stripe webhook signing secret (`whsec_`)",
+            1,
+        ),
         // Anthropic API keys (must precede generic OpenAI `sk-`)
         (
             r"\b(sk-ant-[A-Za-z0-9_-]{20,255})\b",
@@ -129,12 +173,82 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             "OpenAI API key (`sk-`)",
             1,
         ),
-        // Google API keys
+        // xAI / Grok API keys
+        (
+            r"\b(xai-[A-Za-z0-9_-]{32,128})\b",
+            SecretKind::ApiKey,
+            Confidence::High,
+            "xAI API key (`xai-`)",
+            1,
+        ),
+        // Groq API keys
+        (
+            r"\b(gsk_[A-Za-z0-9]{32,128})\b",
+            SecretKind::ApiKey,
+            Confidence::High,
+            "Groq API key (`gsk_`)",
+            1,
+        ),
+        // Resend API keys
+        (
+            r"\b(re_[A-Za-z0-9_]{24,64})\b",
+            SecretKind::ApiKey,
+            Confidence::High,
+            "Resend API key (`re_`)",
+            1,
+        ),
+        // Supabase personal access token & secret key (never flags publishable keys)
+        (
+            r"\b(sbp_[A-Za-z0-9]{32,64}|sb_secret_[A-Za-z0-9_-]{24,128})\b",
+            SecretKind::ApiKey,
+            Confidence::High,
+            "Supabase secret key / access token (`sbp_`/`sb_secret_`)",
+            1,
+        ),
+        // Linear API keys
+        (
+            r"\b(lin_api_[A-Za-z0-9]{32,64})\b",
+            SecretKind::ApiKey,
+            Confidence::High,
+            "Linear API key (`lin_api_`)",
+            1,
+        ),
+        // PyPI API tokens
+        (
+            r"\b(pypi-[A-Za-z0-9_-]{32,256})\b",
+            SecretKind::Token,
+            Confidence::High,
+            "PyPI API token (`pypi-`)",
+            1,
+        ),
+        // DigitalOcean personal / OAuth / refresh tokens
+        (
+            r"\b(do[por]_v1_[0-9a-f]{64})\b",
+            SecretKind::Token,
+            Confidence::High,
+            "DigitalOcean API token (`do[por]_v1_`)",
+            1,
+        ),
+        // Google API keys & OAuth credentials
         (
             r"\b(AIza[0-9A-Za-z_-]{35})\b",
             SecretKind::ApiKey,
             Confidence::High,
             "Google API key (`AIza` + 35 chars)",
+            1,
+        ),
+        (
+            r"\b(GOCSPX-[A-Za-z0-9_-]{24,48})\b",
+            SecretKind::Token,
+            Confidence::High,
+            "Google OAuth client secret (`GOCSPX-`)",
+            1,
+        ),
+        (
+            r"\b(ya29\.[A-Za-z0-9._-]{30,256})\b",
+            SecretKind::Token,
+            Confidence::High,
+            "Google OAuth access token (`ya29.`)",
             1,
         ),
         // Hugging Face tokens
@@ -209,6 +323,38 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             "HTTP `Authorization: Bearer` token",
             1,
         ),
+        // HTTP X-API-Key / Api-Key header — redact only the key value
+        (
+            r"(?i)\b(?:x-api-key|api-key)[ \t]*:[ \t]*([A-Za-z0-9._~+/=-]{12,})",
+            SecretKind::ApiKey,
+            Confidence::High,
+            "HTTP `X-API-Key` header value",
+            1,
+        ),
+        // Slack incoming webhook URL — redact the secret workspace/bot/token path
+        (
+            r"https?://hooks\.slack\.com/services/(T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{20,})",
+            SecretKind::Token,
+            Confidence::High,
+            "Slack incoming webhook URL secret",
+            1,
+        ),
+        // Discord webhook URL — redact the webhook token segment only
+        (
+            r"https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/\d{16,22}/([A-Za-z0-9_-]{40,128})",
+            SecretKind::Token,
+            Confidence::High,
+            "Discord webhook token",
+            1,
+        ),
+        // Azure Storage AccountKey in connection strings — redact the base64 key value only
+        (
+            r"(?i)\bAccountKey=([A-Za-z0-9+/=]{32,128})",
+            SecretKind::ApiKey,
+            Confidence::High,
+            "Azure Storage `AccountKey` secret",
+            1,
+        ),
     ];
 
     defs.iter()
@@ -234,8 +380,8 @@ impl Detector for KnownFormatDetector {
     }
 
     fn detect(&self, text: &str, _preset: Preset) -> Vec<TextMatch> {
-        // Discord tokens don't share a fixed prefix, so check prefilter OR dot-separated base64.
-        let has_prefix = PREFILTER.find(text).is_some();
+        // Discord tokens don't share a fixed prefix, so check prefilters OR dot-separated base64.
+        let has_prefix = PREFILTER.find(text).is_some() || CI_PREFILTER.find(text).is_some();
         let maybe_discord = text.contains('.');
         if !has_prefix && !maybe_discord {
             return Vec::new();
@@ -266,7 +412,11 @@ mod tests {
     #[test]
     fn detects_documented_fake_cloud_and_saas_secrets() {
         let det = KnownFormatDetector;
-        let samples = [
+        // Assemble hex-only synthetic tokens at runtime so GitHub push protection never
+        // flags test fixtures as real Supabase (`sbp_`) or DigitalOcean (`dop_v1_`) secrets.
+        let fake_supabase_pat = format!("{}_{}", "sbp", "0123456789abcdef0123456789abcdef01234567");
+        let fake_do_token = format!("{}_{}", "dop_v1", "0123456789abcdef".repeat(4));
+        let samples: Vec<(&str, SecretKind)> = vec![
             ("aws=AKIAIOSFODNN7EXAMPLE", SecretKind::ApiKey),
             (
                 "ghp_1234567890abcdefghijklmnopqrstuvwx12",
@@ -282,6 +432,8 @@ mod tests {
                 SecretKind::Token,
             ),
             ("sk_live_51FakeStripeKey000000000000", SecretKind::ApiKey),
+            ("sk_test_51FakeStripeTestKey0000000000", SecretKind::ApiKey),
+            ("whsec_0123456789abcdefFakeWebhookSecret", SecretKind::Token),
             (
                 "sk-ant-api03-FakeAnthropicKey0123456789abcdef",
                 SecretKind::ApiKey,
@@ -291,8 +443,36 @@ mod tests {
                 SecretKind::ApiKey,
             ),
             (
+                "xai-FakeXaiGrokApiKey0123456789abcdefghijkl",
+                SecretKind::ApiKey,
+            ),
+            (
+                "gsk_FakeGroqApiKey0123456789abcdefghijklmnop",
+                SecretKind::ApiKey,
+            ),
+            ("re_FakeResendApiKey0123456789abcd", SecretKind::ApiKey),
+            (fake_supabase_pat.as_str(), SecretKind::ApiKey),
+            (
+                "sb_secret_FakeSupabaseSecretKey0123456789abcd",
+                SecretKind::ApiKey,
+            ),
+            (
+                "lin_api_FakeLinearApiKey0123456789abcdefghij",
+                SecretKind::ApiKey,
+            ),
+            (
+                "pypi-AgEIcHlwaS5vcmcFakePypiToken0123456789abcdef",
+                SecretKind::Token,
+            ),
+            (fake_do_token.as_str(), SecretKind::Token),
+            (
                 "AIzaSyFakeGoogleApiKey01234567890123456",
                 SecretKind::ApiKey,
+            ),
+            ("GOCSPX-FakeGoogleOAuthSecret012345678", SecretKind::Token),
+            (
+                "ya29.a0FakeGoogleOAuthAccessToken0123456789abcdef",
+                SecretKind::Token,
             ),
             ("hf_FakeHuggingFaceToken0123456789abcd", SecretKind::Token),
             (
@@ -337,6 +517,53 @@ mod tests {
         let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAfakekeydata1234567890\n-----END RSA PRIVATE KEY-----";
         let found = det.detect(pem, Preset::Minimal);
         assert!(found.iter().any(|m| m.kind == SecretKind::PrivateKey));
+    }
+
+    #[test]
+    fn webhook_headers_and_azure_redact_secret_segment_only() {
+        let det = KnownFormatDetector;
+
+        let slack =
+            "https://hooks.slack.com/services/T00000000/B00000000/FakeSlackWebhookSecret1234";
+        let found = det.detect(slack, Preset::Minimal);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            &slack[found[0].span.clone()],
+            "T00000000/B00000000/FakeSlackWebhookSecret1234"
+        );
+
+        let discord = "https://discord.com/api/webhooks/123456789012345678/FakeDiscordWebhookToken0123456789abcdefghijklmnop";
+        let found = det.detect(discord, Preset::Minimal);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            &discord[found[0].span.clone()],
+            "FakeDiscordWebhookToken0123456789abcdefghijklmnop"
+        );
+
+        let header = "X-API-Key: fake_header_api_key_987654321";
+        let found = det.detect(header, Preset::Minimal);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            &header[found[0].span.clone()],
+            "fake_header_api_key_987654321"
+        );
+
+        let azure = "DefaultEndpointsProtocol=https;AccountName=demo;AccountKey=RmFrZUF6dXJlU3RvcmFnZUFjY291bnRLZXkxMjM0NTY3ODkw==;";
+        let found = det.detect(azure, Preset::Minimal);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            &azure[found[0].span.clone()],
+            "RmFrZUF6dXJlU3RvcmFnZUFjY291bnRLZXkxMjM0NTY3ODkw=="
+        );
+
+        // Supabase publishable key must not be flagged as a secret.
+        assert_eq!(
+            det.detect(
+                "sb_publishable_PublicKey0123456789abcdefghijkl",
+                Preset::Minimal
+            ),
+            Vec::new()
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Background OCR engine management, detection, redaction, and GPUI `RenderImage` conversion.
 
-use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use gpui::RenderImage;
@@ -13,38 +13,77 @@ use kakusu_core::{
 };
 use kakusu_ocr::OcrsBackend;
 
-/// Shared, lazily initialized OCR engine warmed on a background thread at app launch.
+struct EngineSlot {
+    backend: Option<Arc<OcrsBackend>>,
+    last_used: Instant,
+}
+
+impl Default for EngineSlot {
+    fn default() -> Self {
+        Self {
+            backend: None,
+            last_used: Instant::now(),
+        }
+    }
+}
+
+/// Shared, lazily initialized OCR engine warmed on a background thread at app launch,
+/// with idle unloading to keep menu-bar tray RAM low when no window session is open.
 #[derive(Clone, Default)]
 pub(crate) struct OcrEngineHandle {
-    inner: Arc<OnceLock<Result<OcrsBackend, String>>>,
+    inner: Arc<Mutex<EngineSlot>>,
 }
 
 impl OcrEngineHandle {
     /// Initializes the embedded `ocrs` engine if not already warmed. Safe to call from any thread.
     pub(crate) fn warm(&self) {
-        let _ = self.get_or_init();
+        let _ = self.acquire();
     }
 
-    fn get_or_init(&self) -> Result<&OcrsBackend> {
-        let res = self.inner.get_or_init(|| {
-            let start = Instant::now();
-            match OcrsBackend::from_embedded() {
-                Ok(engine) => {
-                    tracing::info!(
-                        elapsed_ms = start.elapsed().as_millis(),
-                        backend = engine.name(),
-                        "warmed embedded OCR engine"
-                    );
-                    Ok(engine)
-                }
-                Err(err) => Err(err.to_string()),
-            }
-        });
-
-        match res {
-            Ok(engine) => Ok(engine),
-            Err(msg) => Err(anyhow!("OCR initialization failed: {msg}")),
+    /// Drops the resident `rten` neural models if unused for at least `idle_after` and no scan
+    /// is currently in flight. Reloading takes ~10 ms on the next paste, capture, or Auto-Watch hit.
+    pub(crate) fn unload_if_idle(&self, idle_after: Duration) -> bool {
+        let Ok(mut slot) = self.inner.lock() else {
+            return false;
+        };
+        let should_unload = slot
+            .backend
+            .as_ref()
+            .is_some_and(|b| Arc::strong_count(b) == 1 && slot.last_used.elapsed() >= idle_after);
+        if should_unload {
+            slot.backend = None;
+            tracing::info!(
+                idle_secs = idle_after.as_secs(),
+                "unloaded idle OCR engine models to reclaim tray RAM"
+            );
+            true
+        } else {
+            false
         }
+    }
+
+    fn acquire(&self) -> Result<Arc<OcrsBackend>> {
+        let mut slot = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow!("OCR engine lock poisoned"))?;
+        if let Some(existing) = slot.backend.as_ref().map(Arc::clone) {
+            slot.last_used = Instant::now();
+            return Ok(existing);
+        }
+
+        let start = Instant::now();
+        let engine = OcrsBackend::from_embedded()
+            .map_err(|err| anyhow!("OCR initialization failed: {err}"))?;
+        tracing::info!(
+            elapsed_ms = start.elapsed().as_millis(),
+            backend = engine.name(),
+            "warmed embedded OCR engine"
+        );
+        let arc = Arc::new(engine);
+        slot.backend = Some(Arc::clone(&arc));
+        slot.last_used = Instant::now();
+        Ok(arc)
     }
 
     /// Runs OCR and initial secret detection off the UI thread.
@@ -59,10 +98,13 @@ impl OcrEngineHandle {
         padding_px: u32,
     ) -> Result<ScanResult> {
         let started = Instant::now();
-        let engine = self.get_or_init()?;
+        let engine = self.acquire()?;
         let ocr = engine
             .recognize(image)
             .map_err(|err| anyhow!("OCR failed: {err}"))?;
+        if let Ok(mut slot) = self.inner.lock() {
+            slot.last_used = Instant::now();
+        }
         let mut detections = run_detectors_on_ocr(
             &ocr,
             image.width(),
@@ -147,4 +189,26 @@ pub(crate) fn rgb_to_render_image(rgb: &RgbImage) -> Arc<RenderImage> {
     let rgba_buf =
         RgbaImage::from_raw(width, height, bgra).expect("BGRA buffer matches image dimensions");
     Arc::new(RenderImage::new(vec![Frame::new(rgba_buf)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::OcrEngineHandle;
+
+    #[test]
+    fn ocr_engine_handle_warms_unloads_when_idle_and_reloads() {
+        let handle = OcrEngineHandle::default();
+        assert!(!handle.unload_if_idle(Duration::ZERO));
+
+        handle.warm();
+        assert!(!handle.unload_if_idle(Duration::from_secs(3600)));
+        assert!(handle.unload_if_idle(Duration::ZERO));
+        assert!(!handle.unload_if_idle(Duration::ZERO));
+
+        // Re-acquiring reloads cleanly in ~10 ms.
+        handle.warm();
+        assert!(handle.unload_if_idle(Duration::ZERO));
+    }
 }

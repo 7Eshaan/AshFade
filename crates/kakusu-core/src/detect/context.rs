@@ -30,6 +30,25 @@ static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid URL credentials regex")
 });
 
+/// Matches secret query parameters in browser URLs, curl commands, and `DevTools` logs
+/// (e.g., `?api_key=...`, `&access_token=...`, `&X-Amz-Signature=...`).
+/// Captures group 1: parameter name, group 2: parameter value only.
+static URL_QUERY_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)[?&](api[_-]?key|apikey|access[_-]?token|auth[_-]?token|auth|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential|key)=([^&#\s"'<>]{6,})"#,
+    )
+    .expect("valid URL query secret regex")
+});
+
+/// Matches CLI secret flags in terminal screenshots (`--token <val>`, `--password=<val>`,
+/// `curl -u user:pass`). Captures group 1: flag name, group 2: value only.
+static CLI_FLAG_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?im)(?:^|[ \t])(--(?:api-key|token|password|passwd|pass|secret|auth-token|access-token|client-secret|private-key|bearer)|-u|--user)(?:=|[ \t]+)["']?([^\s"'`]{6,})["']?"#,
+    )
+    .expect("valid CLI flag secret regex")
+});
+
 /// Values that are obviously placeholders/booleans/variable references rather than real secrets.
 fn is_placeholder_value(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
@@ -119,6 +138,50 @@ impl Detector for ContextDetector {
             }
         }
 
+        for caps in URL_QUERY_SECRET_REGEX.captures_iter(text) {
+            let Some(param) = caps.get(1) else { continue };
+            let Some(val) = caps.get(2) else { continue };
+            let val_str = val.as_str();
+            if is_placeholder_value(val_str) || val_str.starts_with('$') {
+                continue;
+            }
+            // For bare `key=...` in URLs, require digits or >= 16 chars to avoid harmless words.
+            if param.as_str().eq_ignore_ascii_case("key")
+                && val_str.len() < 16
+                && !val_str.bytes().any(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+            matches.push(TextMatch {
+                span: val.start()..val.end(),
+                kind: SecretKind::EnvSecret,
+                confidence: Confidence::High,
+                reason: format!("Secret URL query parameter `{}`", param.as_str()),
+            });
+        }
+
+        for caps in CLI_FLAG_SECRET_REGEX.captures_iter(text) {
+            let Some(flag) = caps.get(1) else { continue };
+            let Some(val) = caps.get(2) else { continue };
+            let val_str = val.as_str();
+            if val_str.starts_with('-') || val_str.starts_with('$') || is_placeholder_value(val_str)
+            {
+                continue;
+            }
+            // `-u` / `--user` only indicates credentials when formatted as `user:pass`
+            // (avoids false positives on `git push -u origin`).
+            let flag_lower = flag.as_str().to_ascii_lowercase();
+            if matches!(flag_lower.as_str(), "-u" | "--user") && !val_str.contains(':') {
+                continue;
+            }
+            matches.push(TextMatch {
+                span: val.start()..val.end(),
+                kind: SecretKind::EnvSecret,
+                confidence: Confidence::High,
+                reason: format!("Secret CLI flag `{}` value", flag.as_str()),
+            });
+        }
+
         matches
     }
 }
@@ -155,6 +218,35 @@ mod tests {
         let m = det.detect(line, Preset::Balanced);
         assert_eq!(m.len(), 1);
         assert_eq!(&line[m[0].span.clone()], "admin:p4ssw0rd!");
+    }
+
+    #[test]
+    fn redacts_url_query_params_and_cli_secret_flags() {
+        let det = ContextDetector;
+
+        let url = "https://api.example-app.dev/v1/data?api_key=fake_query_key_9988&X-Amz-Signature=deadbeef0123456789&page=2";
+        let m = det.detect(url, Preset::Balanced);
+        let slices: Vec<&str> = m.iter().map(|x| &url[x.span.clone()]).collect();
+        assert_eq!(slices, vec!["fake_query_key_9988", "deadbeef0123456789"]);
+
+        let curl = "curl -u admin:fakePass42 --token cli_secret_tok_7788 https://internal.dev";
+        let m = det.detect(curl, Preset::Balanced);
+        let slices: Vec<&str> = m.iter().map(|x| &curl[x.span.clone()]).collect();
+        assert_eq!(slices, vec!["admin:fakePass42", "cli_secret_tok_7788"]);
+
+        // Harmless `-u origin` and env var references must not be flagged.
+        assert_eq!(
+            det.detect(
+                "git push -u origin main --token $MY_TOKEN",
+                Preset::Balanced
+            ),
+            Vec::new()
+        );
+        // Bare `?key=ascending` (short alphabetic word) should not be flagged.
+        assert_eq!(
+            det.detect("https://docs.dev/search?key=ascending", Preset::Balanced),
+            Vec::new()
+        );
     }
 
     #[test]
