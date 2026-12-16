@@ -11,11 +11,11 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-/// Number of smooth frames in the menu bar scanning sweep animation.
-pub(crate) const TRAY_SCAN_FRAMES: usize = 10;
+/// Number of smooth frames in the continuous menu bar scanning sweep animation.
+pub(crate) const TRAY_SCAN_FRAMES: usize = 14;
 
 /// Number of smooth frames in the menu bar checkmark draw-in animation.
-pub(crate) const TRAY_SUCCESS_FRAMES: usize = 6;
+pub(crate) const TRAY_SUCCESS_FRAMES: usize = 8;
 
 /// High-level events dispatched from the system tray or global hotkey into the GPUI app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +79,7 @@ impl DesktopBridge {
         let watching_icon = build_shutter_icon(true, None).ok();
         let scan_frames: Vec<Icon> = (0..TRAY_SCAN_FRAMES)
             .filter_map(|idx| {
-                let t = idx as f32 / (TRAY_SCAN_FRAMES.saturating_sub(1)).max(1) as f32;
+                let t = idx as f32 / TRAY_SCAN_FRAMES as f32;
                 build_shutter_icon(false, Some(t)).ok()
             })
             .collect();
@@ -279,74 +279,140 @@ fn blend_pixel(rgba: &mut [u8], size: usize, x: usize, y: usize, color: [u8; 3],
     rgba[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
-/// Synthesizes a Retina 44×44 anti-aliased Kakusu shutter mark for the menu bar.
-/// - `watching`: adds a quiet jade armed indicator dot at top-right.
-/// - `scan_t`: when `Some(0.0..=1.0)`, animates a vermilion scanline sweeping across the aperture.
+/// Evaluates the signed distance fields for the unified Kakusu "Veiled K" mark
+/// mapped into a square tile centered at `(center, center)` with visual scale `unit`
+/// (where `unit = tile_width / 24.0`, matching `icons::paths::LOGO_K_*`).
+///
+/// Returns `(base_sdf, slash_sdf)`:
+/// - `base_sdf`: left architectural pillar + lower-right 45° leg
+/// - `slash_sdf`: upper-right 45° Hanko Vermilion privacy shutter slash
+fn sd_veiled_k(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
+    let lx = (fx - center) / unit + 12.0;
+    let ly = (fy - center) / unit + 12.0;
+
+    // Left vertical pillar: rect x=5.4..8.7, y=4.6..19.4, rx=1.2
+    let pillar = sd_rounded_box(lx, ly, 7.05, 12.0, 1.65, 7.4, 1.2) * unit;
+    // Lower-right 45° leg: rounded capsule (14.2, 14.3) -> (17.8, 17.9), radius=1.65
+    let leg = (sd_segment(lx, ly, 14.2, 14.3, 17.8, 17.9) - 1.65) * unit;
+    // Upper-right 45° Vermilion shutter slash: (17.8, 6.1) -> (11.3, 12.6), radius=1.65
+    let slash = (sd_segment(lx, ly, 17.8, 6.1, 11.3, 12.6) - 1.65) * unit;
+
+    (pillar.min(leg), slash)
+}
+
+fn blend_watching_dot(rgba: &mut [u8], size: usize, x: usize, y: usize, fx: f32, fy: f32) {
+    let dot_dist = ((fx - 34.5).powi(2) + (fy - 9.5).powi(2)).sqrt();
+    let halo_cov = (6.4 - dot_dist).clamp(0.0, 1.0);
+    if halo_cov > 0.0 {
+        blend_pixel(rgba, size, x, y, [18, 18, 16], halo_cov);
+    }
+    let dot_cov = (4.4 - dot_dist).clamp(0.0, 1.0);
+    if dot_cov > 0.0 {
+        blend_pixel(rgba, size, x, y, [46, 158, 107], dot_cov);
+        let spec_dist = ((fx - 33.4).powi(2) + (fy - 8.4).powi(2)).sqrt();
+        let spec_cov = (1.8 - spec_dist).clamp(0.0, 1.0);
+        blend_pixel(rgba, size, x, y, [142, 238, 190], dot_cov * spec_cov * 0.55);
+    }
+}
+
+/// Synthesizes a Retina 44×44 anti-aliased Kakusu "Veiled K" mark for the system tray / menu bar.
+/// - `watching`: adds a crisp jade armed beacon dot at top-right.
+/// - `scan_t`: when `Some(0.0..1.0)`, plays a continuous loop vermilion scan beam across the aperture.
 fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_icon::BadIcon> {
     const SIZE: usize = 44;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
     let center = (SIZE as f32) * 0.5;
+    let unit = 32.0_f32 / 24.0;
 
     for y in 0..SIZE {
         for x in 0..SIZE {
             let fx = x as f32 + 0.5;
             let fy = y as f32 + 0.5;
 
-            // Outer obsidian seal body
-            let outer_d = sd_rounded_box(fx, fy, center, center, 17.5, 17.5, 5.5);
+            // Outer warm obsidian squircle seal with top-edge specular rim
+            let outer_d = sd_rounded_box(fx, fy, center, center, 17.5, 17.5, 6.2);
             let outer_cov = (0.7 - outer_d).clamp(0.0, 1.0);
             if outer_cov > 0.0 {
-                // Warm obsidian ground + subtle warm ivory rim
-                let rim_cov = (1.6 - outer_d.abs()).clamp(0.0, 1.0);
-                blend_pixel(&mut rgba, SIZE, x, y, [22, 22, 20], outer_cov);
+                let v = ((fy - 4.5) / 35.0).clamp(0.0, 1.0);
+                let bg_r = (30.0 - v * 10.0).round() as u8;
+                let bg_g = (29.0 - v * 10.0).round() as u8;
+                let bg_b = (26.0 - v * 9.0).round() as u8;
+                blend_pixel(&mut rgba, SIZE, x, y, [bg_r, bg_g, bg_b], outer_cov);
+
+                let rim_cov = (1.5 - outer_d.abs()).clamp(0.0, 1.0);
+                let rim_alpha = if v < 0.35 { 0.72 } else { 0.38 };
                 blend_pixel(
                     &mut rgba,
                     SIZE,
                     x,
                     y,
-                    [78, 76, 68],
-                    outer_cov * rim_cov * 0.65,
+                    [104, 100, 92],
+                    outer_cov * rim_cov * rim_alpha,
                 );
             }
 
-            // Inner aperture lines (two subtle document text bars)
-            let top_bar = sd_rounded_box(fx, fy, center - 2.0, center - 6.5, 8.0, 1.35, 1.0);
-            let bot_bar = sd_rounded_box(fx, fy, center - 3.5, center + 6.5, 6.5, 1.35, 1.0);
-            let line_cov = (0.6 - top_bar.min(bot_bar)).clamp(0.0, 1.0);
-            if line_cov > 0.0 {
-                blend_pixel(&mut rgba, SIZE, x, y, [182, 178, 168], line_cov * 0.85);
+            // Unified Veiled-K mark inside the aperture
+            let (base_d, slash_d) = sd_veiled_k(fx, fy, center, unit);
+            let base_cov = (0.65 - base_d).clamp(0.0, 1.0);
+            if base_cov > 0.0 {
+                let base_alpha = if scan_t.is_some() { 0.62 } else { 0.96 };
+                blend_pixel(
+                    &mut rgba,
+                    SIZE,
+                    x,
+                    y,
+                    [243, 241, 236],
+                    base_cov * base_alpha,
+                );
             }
 
-            // Signature vermilion redaction bar in center (or animated sweep beam when scanning)
             if let Some(t) = scan_t {
-                // Smooth sine-eased vertical sweep inside the seal aperture
-                let eased = 0.5 - 0.5 * (t * std::f32::consts::PI).cos();
-                let beam_y = 10.0 + eased * 24.0;
-                let dist_beam = (fy - beam_y).abs();
-                if (9.0..=35.0).contains(&fx) && dist_beam < 6.5 {
-                    let glow = (1.0 - dist_beam / 6.5).powi(2);
-                    blend_pixel(&mut rgba, SIZE, x, y, [229, 72, 43], glow * 0.45);
+                // Keep subtle vermilion slash visible beneath the continuous loop laser sweep
+                let slash_cov = (0.65 - slash_d).clamp(0.0, 1.0);
+                if slash_cov > 0.0 {
+                    let pulse = 0.55 + 0.25 * (t * std::f32::consts::TAU).sin();
+                    blend_pixel(&mut rgba, SIZE, x, y, [229, 72, 43], slash_cov * pulse);
                 }
-                let beam_d = sd_rounded_box(fx, fy, center, beam_y, 12.5, 1.5, 1.0);
+
+                // Seamless ping-pong sine sweep (zero jump on loop wrap)
+                let eased = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
+                let beam_y = 9.5 + eased * 25.0;
+                let dist_beam = (fy - beam_y).abs();
+                if outer_cov > 0.0 && dist_beam < 7.0 {
+                    let glow = (1.0 - dist_beam / 7.0).powi(2);
+                    blend_pixel(
+                        &mut rgba,
+                        SIZE,
+                        x,
+                        y,
+                        [229, 72, 43],
+                        glow * 0.52 * outer_cov,
+                    );
+                }
+                let beam_d = sd_rounded_box(fx, fy, center, beam_y, 13.5, 1.4, 1.0);
                 let beam_cov = (0.7 - beam_d).clamp(0.0, 1.0);
-                blend_pixel(&mut rgba, SIZE, x, y, [242, 92, 62], beam_cov);
+                blend_pixel(&mut rgba, SIZE, x, y, [250, 112, 82], beam_cov);
             } else {
-                let bar_d = sd_rounded_box(fx, fy, center, center, 11.5, 3.0, 1.6);
-                let bar_cov = (0.7 - bar_d).clamp(0.0, 1.0);
-                blend_pixel(&mut rgba, SIZE, x, y, [229, 72, 43], bar_cov);
+                // Soft ambient vermilion bloom around the diagonal slash
+                if outer_cov > 0.0 && slash_d > 0.0 && slash_d < 4.5 {
+                    let bloom = (1.0 - slash_d / 4.5).powi(2);
+                    blend_pixel(
+                        &mut rgba,
+                        SIZE,
+                        x,
+                        y,
+                        [229, 72, 43],
+                        bloom * 0.22 * outer_cov,
+                    );
+                }
+                let slash_cov = (0.65 - slash_d).clamp(0.0, 1.0);
+                if slash_cov > 0.0 {
+                    blend_pixel(&mut rgba, SIZE, x, y, [238, 78, 48], slash_cov);
+                }
             }
 
-            // Optional jade armed dot at top-right corner when Auto-Watch is enabled
             if watching {
-                let dot_dist = ((fx - 34.5).powi(2) + (fy - 9.5).powi(2)).sqrt();
-                let halo_cov = (6.2 - dot_dist).clamp(0.0, 1.0);
-                if halo_cov > 0.0 {
-                    blend_pixel(&mut rgba, SIZE, x, y, [22, 22, 20], halo_cov);
-                }
-                let dot_cov = (4.3 - dot_dist).clamp(0.0, 1.0);
-                if dot_cov > 0.0 {
-                    blend_pixel(&mut rgba, SIZE, x, y, [46, 158, 107], dot_cov);
-                }
+                blend_watching_dot(&mut rgba, SIZE, x, y, fx, fy);
             }
         }
     }
@@ -455,39 +521,32 @@ fn render_dock_icon_png(size: usize) -> Option<Vec<u8>> {
                 );
             }
 
-            // Subtle top & bottom document text bars
-            let top_bar = sd_rounded_box(
-                fx,
-                fy,
-                center - s * 0.045,
-                center - s * 0.145,
-                s * 0.195,
-                s * 0.032,
-                s * 0.016,
-            );
-            let bot_bar = sd_rounded_box(
-                fx,
-                fy,
-                center - s * 0.085,
-                center + s * 0.145,
-                s * 0.155,
-                s * 0.032,
-                s * 0.016,
-            );
-            let doc_cov = (0.75 - top_bar.min(bot_bar)).clamp(0.0, 1.0);
-            if doc_cov > 0.0 {
-                blend_pixel(&mut rgba, size, x, y, [168, 164, 152], doc_cov * 0.85);
+            // Unified "Veiled K" architectural mark inside the Dock squircle
+            let unit = (half * 1.58) / 24.0;
+            let (base_d, slash_d) = sd_veiled_k(fx, fy, center, unit);
+
+            // Subtle warm vermilion ambient bounce behind the diagonal shutter blade
+            if body_cov > 0.0 && slash_d > 0.0 && slash_d < s * 0.14 {
+                let glow = (1.0 - slash_d / (s * 0.14)).powi(2);
+                blend_pixel(&mut rgba, size, x, y, [229, 72, 43], glow * 0.16 * body_cov);
             }
 
-            // Signature vermilion redaction bar across the center
-            let bar_d = sd_rounded_box(fx, fy, center, center, s * 0.275, s * 0.068, s * 0.028);
-            let bar_cov = (0.75 - bar_d).clamp(0.0, 1.0);
-            if bar_cov > 0.0 {
-                let bar_v = ((fy - (center - s * 0.068)) / (s * 0.136)).clamp(0.0, 1.0);
-                let r = (238.0 - bar_v * 18.0).round() as u8;
-                let g = (84.0 - bar_v * 16.0).round() as u8;
-                let b = (52.0 - bar_v * 12.0).round() as u8;
-                blend_pixel(&mut rgba, size, x, y, [r, g, b], bar_cov);
+            let base_cov = (0.75 - base_d).clamp(0.0, 1.0);
+            if base_cov > 0.0 {
+                let lv = ((fy - (center - half * 0.6)) / (half * 1.2)).clamp(0.0, 1.0);
+                let r = (246.0 - lv * 10.0).round() as u8;
+                let g = (244.0 - lv * 10.0).round() as u8;
+                let b = (239.0 - lv * 12.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [r, g, b], base_cov);
+            }
+
+            let slash_cov = (0.75 - slash_d).clamp(0.0, 1.0);
+            if slash_cov > 0.0 {
+                let sv = ((fy - (center - half * 0.55)) / (half * 0.75)).clamp(0.0, 1.0);
+                let r = (244.0 - sv * 22.0).round() as u8;
+                let g = (92.0 - sv * 24.0).round() as u8;
+                let b = (60.0 - sv * 18.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [r, g, b], slash_cov);
             }
         }
     }

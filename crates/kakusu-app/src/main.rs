@@ -13,6 +13,7 @@ mod clipboard;
 mod config;
 mod desktop;
 mod history;
+mod icons;
 mod theme;
 mod worker;
 mod workspace;
@@ -35,8 +36,8 @@ use crate::desktop::{DesktopBridge, DesktopEvent, TRAY_SUCCESS_FRAMES};
 use crate::worker::{OcrEngineHandle, render_redacted_output};
 use crate::workspace::app_actions::{
     CaptureScreen, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo,
-    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, TogglePreview, ToggleSettings,
-    ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
+    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, ToggleOverlays, TogglePreview,
+    ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::workspace::{KakusuWorkspace, LaunchAction};
 
@@ -96,7 +97,7 @@ fn main() {
     let pending_open_files: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
     let open_files_sink = Arc::clone(&pending_open_files);
 
-    let app = application();
+    let app = application().with_assets(icons::KakusuAssets);
     app.on_open_urls(move |urls: Vec<String>| {
         if let Ok(mut queue) = open_files_sink.lock() {
             for raw in urls {
@@ -192,6 +193,7 @@ fn register_menus_and_keybindings(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Toggle Split View", ToggleSplit),
             MenuItem::action("Toggle Original / Redacted", TogglePreview),
+            MenuItem::action("Show / Hide Detection Overlays", ToggleOverlays),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
@@ -219,6 +221,7 @@ fn register_menus_and_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-y", Redo, None),
         KeyBinding::new("space", TogglePreview, None),
         KeyBinding::new("b", ToggleSplit, None),
+        KeyBinding::new("h", ToggleOverlays, None),
         KeyBinding::new("cmd-shift-6", CaptureScreen, None),
         KeyBinding::new("ctrl-shift-6", CaptureScreen, None),
         KeyBinding::new("cmd-=", ZoomIn, None),
@@ -651,7 +654,7 @@ fn run_headless_auto_clean(
             }
             frame = frame.wrapping_add(1);
             cx.background_executor()
-                .timer(Duration::from_millis(65))
+                .timer(Duration::from_millis(50))
                 .await;
         }
     })
@@ -704,7 +707,7 @@ fn run_headless_auto_clean(
                         .set_success_frame(frame);
                 });
                 cx.background_executor()
-                    .timer(Duration::from_millis(48))
+                    .timer(Duration::from_millis(36))
                     .await;
             }
             cx.background_executor()

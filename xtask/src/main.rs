@@ -377,37 +377,31 @@ fn render_macos_app_icon_png(size: usize) -> Result<Vec<u8>> {
                 );
             }
 
-            let top_bar = sd_rounded_box(
-                fx,
-                fy,
-                center - s * 0.045,
-                center - s * 0.145,
-                s * 0.195,
-                s * 0.032,
-                s * 0.016,
-            );
-            let bot_bar = sd_rounded_box(
-                fx,
-                fy,
-                center - s * 0.085,
-                center + s * 0.145,
-                s * 0.155,
-                s * 0.032,
-                s * 0.016,
-            );
-            let doc_cov = (0.75 - top_bar.min(bot_bar)).clamp(0.0, 1.0);
-            if doc_cov > 0.0 {
-                blend_rgba(&mut rgba, size, x, y, [168, 164, 152], doc_cov * 0.85);
+            // Unified "Veiled K" architectural mark inside the macOS .icns squircle
+            let unit = (half * 1.58) / 24.0;
+            let (base_d, slash_d) = sd_veiled_k(fx, fy, center, unit);
+
+            if body_cov > 0.0 && slash_d > 0.0 && slash_d < s * 0.14 {
+                let glow = (1.0 - slash_d / (s * 0.14)).powi(2);
+                blend_rgba(&mut rgba, size, x, y, [229, 72, 43], glow * 0.16 * body_cov);
             }
 
-            let bar_d = sd_rounded_box(fx, fy, center, center, s * 0.275, s * 0.068, s * 0.028);
-            let bar_cov = (0.75 - bar_d).clamp(0.0, 1.0);
-            if bar_cov > 0.0 {
-                let bar_v = ((fy - (center - s * 0.068)) / (s * 0.136)).clamp(0.0, 1.0);
-                let r = (238.0 - bar_v * 18.0).round() as u8;
-                let g = (84.0 - bar_v * 16.0).round() as u8;
-                let b = (52.0 - bar_v * 12.0).round() as u8;
-                blend_rgba(&mut rgba, size, x, y, [r, g, b], bar_cov);
+            let base_cov = (0.75 - base_d).clamp(0.0, 1.0);
+            if base_cov > 0.0 {
+                let lv = ((fy - (center - half * 0.6)) / (half * 1.2)).clamp(0.0, 1.0);
+                let r = (246.0 - lv * 10.0).round() as u8;
+                let g = (244.0 - lv * 10.0).round() as u8;
+                let b = (239.0 - lv * 12.0).round() as u8;
+                blend_rgba(&mut rgba, size, x, y, [r, g, b], base_cov);
+            }
+
+            let slash_cov = (0.75 - slash_d).clamp(0.0, 1.0);
+            if slash_cov > 0.0 {
+                let sv = ((fy - (center - half * 0.55)) / (half * 0.75)).clamp(0.0, 1.0);
+                let r = (244.0 - sv * 22.0).round() as u8;
+                let g = (92.0 - sv * 24.0).round() as u8;
+                let b = (60.0 - sv * 18.0).round() as u8;
+                blend_rgba(&mut rgba, size, x, y, [r, g, b], slash_cov);
             }
         }
     }
@@ -417,6 +411,25 @@ fn render_macos_app_icon_png(size: usize) -> Result<Vec<u8>> {
         .write_image(&rgba, size as u32, size as u32, ExtendedColorType::Rgba8)
         .context("encoding Kakusu macOS icon PNG")?;
     Ok(png)
+}
+
+fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = (bax * bax + bay * bay).max(1e-6);
+    let h = ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0);
+    ((pax - bax * h).powi(2) + (pay - bay * h).powi(2)).sqrt()
+}
+
+fn sd_veiled_k(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
+    let lx = (fx - center) / unit + 12.0;
+    let ly = (fy - center) / unit + 12.0;
+    let pillar = sd_rounded_box(lx, ly, 7.05, 12.0, 1.65, 7.4, 1.2) * unit;
+    let leg = (sd_segment(lx, ly, 14.2, 14.3, 17.8, 17.9) - 1.65) * unit;
+    let slash = (sd_segment(lx, ly, 17.8, 6.1, 11.3, 12.6) - 1.65) * unit;
+    (pillar.min(leg), slash)
 }
 
 fn sd_rounded_box(

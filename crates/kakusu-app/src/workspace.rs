@@ -33,6 +33,7 @@ use crate::clipboard;
 use crate::config::{AppConfig, OcrEngineKind};
 use crate::desktop::{DesktopBridge, TRAY_SUCCESS_FRAMES};
 use crate::history::History;
+use crate::icons::{icon, paths as icon_paths};
 use crate::theme::Palette;
 use crate::worker::{
     OcrEngineHandle, render_redacted_output, rgb_to_render_image, run_detectors_on_ocr,
@@ -57,6 +58,10 @@ pub(crate) enum LaunchAction {
 /// matching Taste Skill motion physics for segmented thumbs and switches.
 const CRISP_SPRING: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
 
+/// Built-in synthetic `.env` terminal sample screenshot (62 KB, 100% fake secrets)
+/// embedded for 1-click "Try sample" first-launch experience with zero disk/network I/O.
+const SAMPLE_DEMO_PNG: &[u8] = include_bytes!("../../../assets/demo/before.png");
+
 #[allow(missing_docs)]
 pub(crate) mod app_actions {
     use super::actions;
@@ -76,6 +81,7 @@ pub(crate) mod app_actions {
             StyleLabel,
             TogglePreview,
             ToggleSplit,
+            ToggleOverlays,
             CaptureScreen,
             ZoomIn,
             ZoomOut,
@@ -89,8 +95,8 @@ pub(crate) mod app_actions {
 
 use app_actions::{
     CaptureScreen, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo,
-    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, TogglePreview, ToggleSettings,
-    ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
+    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, ToggleOverlays, TogglePreview,
+    ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Active display mode for the screenshot canvas.
@@ -155,6 +161,8 @@ pub(crate) struct KakusuWorkspace {
     zoom: f32,
     pan: (f32, f32),
     settings_open: bool,
+    settings_generation: u64,
+    show_overlays: bool,
     dragging_split: bool,
     split_ratio: f32,
     view_mode: ViewMode,
@@ -205,6 +213,8 @@ impl KakusuWorkspace {
             zoom: 1.0,
             pan: (0.0, 0.0),
             settings_open: false,
+            settings_generation: 0,
+            show_overlays: true,
             dragging_split: false,
             split_ratio: 0.5,
             view_mode: ViewMode::Redacted,
@@ -645,14 +655,14 @@ impl KakusuWorkspace {
                 }
                 frame = frame.wrapping_add(1);
                 cx.background_executor()
-                    .timer(Duration::from_millis(65))
+                    .timer(Duration::from_millis(50))
                     .await;
             }
         });
         self.tray_anim_task = Some(task);
     }
 
-    /// Plays the 6-frame Retina jade checkmark draw-in animation in the menu bar, holds briefly,
+    /// Plays the 8-frame Retina jade checkmark draw-in animation in the menu bar, holds briefly,
     /// then smoothly restores the resting idle / Auto-Watch armed icon.
     fn play_tray_success_animation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -664,7 +674,7 @@ impl KakusuWorkspace {
                     return;
                 }
                 cx.background_executor()
-                    .timer(Duration::from_millis(48))
+                    .timer(Duration::from_millis(36))
                     .await;
             }
 
@@ -1003,7 +1013,25 @@ impl KakusuWorkspace {
 
     fn handle_toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        if self.settings_open {
+            self.settings_generation = self.settings_generation.wrapping_add(1);
+        }
         cx.notify();
+    }
+
+    fn handle_toggle_overlays(&mut self, cx: &mut Context<Self>) {
+        self.show_overlays = !self.show_overlays;
+        if !self.show_overlays {
+            self.hovered_detection = None;
+        }
+        cx.notify();
+    }
+
+    fn handle_load_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match image::load_from_memory(SAMPLE_DEMO_PNG) {
+            Ok(img) => self.load_image(img.to_rgb8(), false, window, cx),
+            Err(err) => self.show_toast(format!("Sample decode failed: {err}"), true, window, cx),
+        }
     }
 
     fn handle_toggle_auto_copy(&mut self, cx: &mut Context<Self>) {
@@ -1468,7 +1496,46 @@ impl KakusuWorkspace {
         .inset_0()
     }
 
-    /// Signature geometric Kakusu redaction-shutter mark + clean architectural wordmark.
+    /// Tactile `<kbd>` keycap badge with subtle bottom bevel.
+    fn render_kbd(label: impl Into<SharedString>, pal: &Palette) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(17.0))
+            .px(px(4.5))
+            .rounded(px(3.5))
+            .bg(pal.kbd_bg)
+            .border_1()
+            .border_color(pal.kbd_border)
+            .shadow(pal.kbd_shadows())
+            .font_family(Self::monospace_font())
+            .text_size(px(10.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(pal.text_muted)
+            .child(label.into())
+    }
+
+    /// Translucent keycap badge tailored for the Hanko Vermilion primary CTA.
+    fn render_kbd_on_accent(label: impl Into<SharedString>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(17.0))
+            .px(px(4.5))
+            .rounded(px(3.5))
+            .bg(rgba(0x0000_0036))
+            .border_1()
+            .border_color(rgba(0xffff_ff24))
+            .font_family(Self::monospace_font())
+            .text_size(px(10.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(gpui::rgb(0x00fa_f9f5))
+            .child(label.into())
+    }
+
+    /// Signature "Veiled K" architectural emblem + clean Kakusu wordmark.
     fn render_brand_mark(pal: &Palette) -> impl IntoElement {
         div()
             .flex()
@@ -1476,32 +1543,30 @@ impl KakusuWorkspace {
             .gap_2p5()
             .child(
                 div()
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .rounded(px(5.0))
-                    .bg(gpui::rgb(0x0018_1816))
+                    .relative()
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .bg(gpui::rgb(0x001a_1a17))
                     .border_1()
                     .border_color(pal.border_strong)
+                    .shadow(pal.thumb_shadows())
                     .flex()
-                    .flex_col()
-                    .items_start()
+                    .items_center()
                     .justify_center()
-                    .px(px(4.0))
-                    .gap(px(2.5))
+                    .child(icon(
+                        icon_paths::LOGO_K_BASE,
+                        18.0,
+                        gpui::rgb(0x00f3_f1ec).into(),
+                    ))
                     .child(
                         div()
-                            .w(px(10.0))
-                            .h(px(2.0))
-                            .rounded(px(1.0))
-                            .bg(gpui::rgb(0x009e_9a90)),
-                    )
-                    .child(div().w(px(12.0)).h(px(3.5)).rounded(px(1.0)).bg(pal.accent))
-                    .child(
-                        div()
-                            .w(px(8.0))
-                            .h(px(2.0))
-                            .rounded(px(1.0))
-                            .bg(gpui::rgb(0x009e_9a90)),
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(icon_paths::LOGO_K_SLASH, 18.0, pal.accent)),
                     ),
             )
             .child(
@@ -1611,6 +1676,7 @@ impl KakusuWorkspace {
             } else {
                 pal.border_subtle
             })
+            .shadow(pal.control_shadows())
             .child(
                 div()
                     .text_size(px(12.0))
@@ -1726,6 +1792,7 @@ impl KakusuWorkspace {
             .bg(pal.bg_elevated)
             .border_1()
             .border_color(pal.border_subtle)
+            .shadow(pal.control_shadows())
             .overflow_hidden()
             .child(
                 div()
@@ -1734,20 +1801,22 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.handle_undo(window, cx);
                     }))
-                    .w(px(28.0))
+                    .w(px(29.0))
                     .h_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
                     .active(|s| s.bg(pal.bg_active))
-                    .text_xs()
-                    .text_color(if can_undo {
-                        pal.text_primary
-                    } else {
-                        pal.text_muted
-                    })
-                    .child("↶"),
+                    .child(icon(
+                        icon_paths::UNDO,
+                        13.5,
+                        if can_undo {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        },
+                    )),
             )
             .child(div().w(px(1.0)).h(px(14.0)).bg(pal.border_subtle))
             .child(
@@ -1757,20 +1826,22 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.handle_redo(window, cx);
                     }))
-                    .w(px(28.0))
+                    .w(px(29.0))
                     .h_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
                     .active(|s| s.bg(pal.bg_active))
-                    .text_xs()
-                    .text_color(if can_redo {
-                        pal.text_primary
-                    } else {
-                        pal.text_muted
-                    })
-                    .child("↷"),
+                    .child(icon(
+                        icon_paths::REDO,
+                        13.5,
+                        if can_redo {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        },
+                    )),
             )
     }
 
@@ -1806,16 +1877,13 @@ impl KakusuWorkspace {
                     .active(|s| s.bg(pal.bg_active))
                     .border_1()
                     .border_color(pal.border_subtle)
+                    .shadow(pal.control_shadows())
                     .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(pal.text_primary)
+                    .child(icon(icon_paths::CAPTURE, 13.5, pal.text_secondary))
                     .child("Capture")
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(pal.text_muted)
-                            .child(DesktopBridge::capture_hotkey_label()),
-                    ),
+                    .child(Self::render_kbd(DesktopBridge::capture_hotkey_label(), pal)),
             )
             .child(self.render_auto_watch_switch(pal, cx))
             .child(
@@ -1827,8 +1895,8 @@ impl KakusuWorkspace {
                     }))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .px_2p5()
+                    .justify_center()
+                    .w(px(30.0))
                     .h(px(30.0))
                     .rounded(px(6.0))
                     .bg(pal.bg_elevated)
@@ -1836,11 +1904,12 @@ impl KakusuWorkspace {
                     .active(|s| s.bg(pal.bg_active))
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .text_size(px(12.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(pal.text_secondary)
-                    .child(self.config.theme.switch_glyph())
-                    .child(self.config.theme.switch_label()),
+                    .shadow(pal.control_shadows())
+                    .child(icon(
+                        self.config.theme.switch_icon_path(),
+                        14.0,
+                        pal.text_secondary,
+                    )),
             )
             .child(
                 div()
@@ -1868,13 +1937,16 @@ impl KakusuWorkspace {
                     } else {
                         pal.border_subtle
                     })
-                    .text_size(px(13.0))
-                    .text_color(if self.settings_open {
-                        pal.accent
-                    } else {
-                        pal.text_secondary
-                    })
-                    .child("⚙"),
+                    .shadow(pal.control_shadows())
+                    .child(icon(
+                        icon_paths::SLIDERS,
+                        14.0,
+                        if self.settings_open {
+                            pal.accent
+                        } else {
+                            pal.text_secondary
+                        },
+                    )),
             )
     }
 
@@ -1914,6 +1986,40 @@ impl KakusuWorkspace {
             )
     }
 
+    fn render_specimen_header(pal: &Palette) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.0))
+            .text_color(pal.text_muted)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children((0..3).map(|_| {
+                                div()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded_full()
+                                    .bg(pal.border_strong)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_family(Self::monospace_font())
+                            .child(".env.production"),
+                    ),
+            )
+            .child("Border-synthesized · 0 interior pixels sampled")
+    }
+
     /// Miniature authentic `.env` redaction specimen rendered inside the empty state
     /// so visitors immediately see Kakusu's craft on the first frame.
     fn render_live_specimen(pal: &Palette) -> impl IntoElement {
@@ -1927,16 +2033,7 @@ impl KakusuWorkspace {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(11.0))
-                    .text_color(pal.text_muted)
-                    .child("Specimen · Irreversible border-synthesized redaction")
-                    .child("Keys preserved · Secrets destroyed"),
-            )
+            .child(Self::render_specimen_header(pal))
             .child(
                 div()
                     .flex()
@@ -2012,6 +2109,7 @@ impl KakusuWorkspace {
 
     fn render_secondary_empty_btn(
         id: &'static str,
+        icon_path: &'static str,
         label: &'static str,
         shortcut: String,
         pal: &Palette,
@@ -2029,25 +2127,22 @@ impl KakusuWorkspace {
             }))
             .flex()
             .items_center()
-            .gap_2()
-            .px_3p5()
+            .gap_1p5()
+            .px_3()
             .h(px(38.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .bg(pal.bg_elevated)
             .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
             .active(|s| s.bg(pal.bg_active))
             .border_1()
             .border_color(pal.border_subtle)
-            .text_size(px(13.0))
+            .shadow(pal.control_shadows())
+            .text_size(px(12.5))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(pal.text_primary)
+            .child(icon(icon_path, 13.5, pal.text_secondary))
             .child(label)
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(pal.text_muted)
-                    .child(shortcut),
-            )
+            .child(Self::render_kbd(shortcut, pal))
     }
 
     fn render_empty_actions(pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -2055,7 +2150,7 @@ impl KakusuWorkspace {
         div()
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2p5()
             .pt_1()
             .child(
                 div()
@@ -2069,31 +2164,25 @@ impl KakusuWorkspace {
                     }))
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap_2()
                     .px_4()
                     .h(px(38.0))
-                    .rounded(px(6.0))
+                    .rounded(px(7.0))
                     .bg(pal.accent)
                     .hover(|s| s.bg(pal.accent_hover))
                     .active(|s| s.bg(pal.accent_active))
-                    .text_size(px(13.5))
+                    .shadow(pal.primary_shadows())
+                    .text_size(px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(pal.accent_text)
+                    .child(icon(icon_paths::CLIPBOARD, 14.0, pal.accent_text))
                     .child("Paste screenshot")
-                    .child(
-                        div()
-                            .px_1p5()
-                            .py_px()
-                            .rounded(px(4.0))
-                            .bg(gpui::rgba(0x0000_002e))
-                            .text_size(px(11.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(format!("{shortcut}V")),
-                    ),
+                    .child(Self::render_kbd_on_accent(format!("{shortcut}V"))),
             )
             .child(Self::render_secondary_empty_btn(
                 "open-file-empty-btn",
-                "Open image",
+                icon_paths::FOLDER,
+                "Open",
                 format!("{shortcut}O"),
                 pal,
                 |_, window, cx| Self::handle_open_file(window, cx),
@@ -2101,12 +2190,41 @@ impl KakusuWorkspace {
             ))
             .child(Self::render_secondary_empty_btn(
                 "capture-empty-btn",
-                "Capture screen",
+                icon_paths::CAPTURE,
+                "Capture",
                 DesktopBridge::capture_hotkey_label().to_string(),
                 pal,
                 |_, _, cx| Self::handle_capture_screen(cx),
                 cx,
             ))
+            .child(
+                div()
+                    .id("try-sample-btn")
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.handle_load_sample(window, cx);
+                    }))
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_3()
+                    .h(px(38.0))
+                    .rounded(px(7.0))
+                    .bg(pal.accent_fill)
+                    .hover(|s| s.border_color(pal.accent))
+                    .active(|s| s.bg(pal.bg_active))
+                    .border_1()
+                    .border_color(pal.accent_border)
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.accent)
+                    .child(icon(icon_paths::PLAY, 11.5, pal.accent))
+                    .child("Try sample"),
+            )
     }
 
     fn render_empty_state(pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -2232,14 +2350,14 @@ impl KakusuWorkspace {
                     .h(px(display_h))
                     .bg(pal.accent),
             )
-            // Tactile drag handle
+            // Tactile vertical grip capsule handle
             .child(
                 div()
                     .absolute()
-                    .left(px(split_x - 16.0))
-                    .top(px((display_h * 0.5) - 16.0))
-                    .w(px(32.0))
-                    .h(px(32.0))
+                    .left(px(split_x - 13.0))
+                    .top(px((display_h * 0.5) - 19.0))
+                    .w(px(26.0))
+                    .h(px(38.0))
                     .rounded_full()
                     .bg(pal.bg_surface)
                     .border_2()
@@ -2248,10 +2366,7 @@ impl KakusuWorkspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(pal.accent)
-                    .child("◂▸"),
+                    .child(icon(icon_paths::SPLIT, 14.0, pal.accent)),
             )
             // Quiet architectural corner stamps
             .child(
@@ -2262,7 +2377,7 @@ impl KakusuWorkspace {
                     .px_2()
                     .py_0p5()
                     .rounded(px(4.0))
-                    .bg(pal.bg_chrome)
+                    .bg(pal.bg_hud)
                     .border_1()
                     .border_color(pal.border_strong)
                     .text_size(px(10.5))
@@ -2342,7 +2457,7 @@ impl KakusuWorkspace {
         .absolute()
         .inset_0();
 
-        let overlays: Vec<_> = if self.view_mode == ViewMode::Split {
+        let overlays: Vec<_> = if self.view_mode == ViewMode::Split || !self.show_overlays {
             Vec::new()
         } else {
             session
@@ -2405,20 +2520,11 @@ impl KakusuWorkspace {
         let display_h = fit_h * self.zoom;
         let scale = base_scale * self.zoom;
 
-        let category_bar = (self.view_mode != ViewMode::Split && !session.detections.is_empty())
-            .then(|| Self::render_category_bar(session, pal, cx));
-
         div()
             .relative()
             .flex_1()
             .flex()
             .flex_col()
-            .items_center()
-            .justify_between()
-            .px_6()
-            .pt_3()
-            .pb_3()
-            .gap_2p5()
             .overflow_hidden()
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.handle_canvas_scroll(event, cx);
@@ -2432,46 +2538,107 @@ impl KakusuWorkspace {
                     }
                 }),
             )
-            .child(Self::render_dot_grid_backdrop(pal))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .w_full()
+                    .px_6()
+                    .py_5()
                     .flex()
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
+                    .child(Self::render_dot_grid_backdrop(pal))
                     .child(
                         self.render_screenshot_stage(session, display_w, display_h, scale, pal, cx),
                     )
-                    .child(self.render_zoom_hud(pal, cx)),
+                    .child(self.render_canvas_hud(pal, cx)),
             )
-            .when_some(category_bar, gpui::ParentElement::child)
-            .child(self.render_explanation_strip(session, pal))
+            .child(self.render_unified_inspector_bar(session, pal, cx))
     }
 
-    fn render_zoom_hud(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let pct = (self.zoom * 100.0).round() as u32;
-        let is_zoomed = (self.zoom - 1.0).abs() > 0.01;
+    /// Compact floating studio HUD (bottom-right of canvas): Overlays Eye toggle (`H`) + Zoom controls.
+    fn render_canvas_hud(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let overlays_on = self.show_overlays;
 
         div()
             .absolute()
-            .left_0()
-            .bottom_0()
+            .right_5()
+            .bottom_3p5()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
             .flex()
             .items_center()
+            .gap_1p5()
+            .when(self.view_mode != ViewMode::Split, |this| {
+                this.child(
+                    div()
+                        .id("overlays-toggle-btn")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.handle_toggle_overlays(cx)))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(28.0))
+                        .px_2p5()
+                        .rounded(px(6.0))
+                        .bg(if overlays_on {
+                            pal.bg_hud
+                        } else {
+                            pal.accent_fill
+                        })
+                        .hover(|s| s.border_color(pal.border_strong))
+                        .border_1()
+                        .border_color(if overlays_on {
+                            pal.border_subtle
+                        } else {
+                            pal.accent_border
+                        })
+                        .shadow(pal.thumb_shadows())
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(if overlays_on {
+                            pal.text_secondary
+                        } else {
+                            pal.accent
+                        })
+                        .child(icon(
+                            if overlays_on {
+                                icon_paths::EYE
+                            } else {
+                                icon_paths::EYE_OFF
+                            },
+                            13.0,
+                            if overlays_on {
+                                pal.text_secondary
+                            } else {
+                                pal.accent
+                            },
+                        ))
+                        .child(if overlays_on { "Overlays" } else { "Hidden" })
+                        .child(Self::render_kbd("H", pal)),
+                )
+            })
+            .child(self.render_zoom_pill(pal, cx))
+    }
+
+    fn render_zoom_pill(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let pct = (self.zoom * 100.0).round() as u32;
+        let is_zoomed = (self.zoom - 1.0).abs() > 0.01;
+
+        div()
+            .flex()
+            .items_center()
             .h(px(28.0))
             .rounded(px(6.0))
-            .bg(pal.bg_surface)
+            .bg(pal.bg_hud)
             .border_1()
             .border_color(pal.border_subtle)
             .shadow(pal.thumb_shadows())
             .overflow_hidden()
-            .text_size(px(11.5))
+            .text_size(px(11.0))
             .child(
                 div()
                     .id("zoom-out-btn")
@@ -2483,8 +2650,7 @@ impl KakusuWorkspace {
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
-                    .text_color(pal.text_secondary)
-                    .child("−"),
+                    .child(icon(icon_paths::MINUS, 11.5, pal.text_secondary)),
             )
             .child(
                 div()
@@ -2500,6 +2666,7 @@ impl KakusuWorkspace {
                     .border_r_1()
                     .border_color(pal.border_subtle)
                     .hover(|s| s.bg(pal.bg_hover))
+                    .font_family(Self::monospace_font())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(if is_zoomed {
                         pal.text_primary
@@ -2519,8 +2686,7 @@ impl KakusuWorkspace {
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
-                    .text_color(pal.text_secondary)
-                    .child("+"),
+                    .child(icon(icon_paths::PLUS, 11.5, pal.text_secondary)),
             )
             .when(is_zoomed, |this| {
                 this.child(
@@ -2540,6 +2706,30 @@ impl KakusuWorkspace {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child("Fit"),
                 )
+            })
+    }
+
+    /// Unified 36px Inspector + Category filter strip sitting cleanly above the bottom bar.
+    fn render_unified_inspector_bar(
+        &self,
+        session: &LoadedImage,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let show_cats = self.view_mode != ViewMode::Split && !session.detections.is_empty();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .h(px(36.0))
+            .px_5()
+            .bg(pal.bg_chrome)
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .child(self.render_explanation_strip(session, pal))
+            .when(show_cats, |this| {
+                this.child(Self::render_category_bar(session, pal, cx))
             })
     }
 
@@ -2641,6 +2831,7 @@ impl KakusuWorkspace {
         let width = (det.rect.width as f32 * scale).max(8.0);
         let height = (det.rect.height as f32 * scale).max(8.0);
         let is_hovered = self.hovered_detection == Some(idx);
+        let any_hovered = self.hovered_detection.is_some();
 
         // Progressive scanline reveal: boxes light up smoothly as the vermilion beam sweeps past.
         let reveal_opacity = match self.scan_anim_progress {
@@ -2649,6 +2840,12 @@ impl KakusuWorkspace {
                 ((progress - norm_y + 0.08) / 0.14).clamp(0.0, 1.0)
             }
             None => 1.0,
+        };
+        // Hover-Spotlight: dim sibling boxes gently so the inspected secret stands out cleanly.
+        let box_opacity = if any_hovered && !is_hovered {
+            reveal_opacity * 0.32
+        } else {
+            reveal_opacity
         };
 
         let (border, fill_color, chip_bg, chip_text) = if det.enabled {
@@ -2662,7 +2859,7 @@ impl KakusuWorkspace {
             )
         };
 
-        let chip_top = if top >= 19.0 { -18.0 } else { height + 2.0 };
+        let chip_top = if top >= 21.0 { -20.0 } else { height + 3.0 };
 
         div()
             .id(("detection-box", idx))
@@ -2694,34 +2891,38 @@ impl KakusuWorkspace {
             .top(px(top))
             .w(px(width))
             .h(px(height))
-            .rounded(px(3.0))
-            .opacity(reveal_opacity)
-            .bg(fill_color)
+            .rounded(px(4.0))
+            .opacity(box_opacity)
+            // Quiet-at-rest: clean outline at rest, filled spotlight + badge on hover
+            .when(is_hovered || !det.enabled, |this| this.bg(fill_color))
             .when(is_hovered, gpui::Styled::border_2)
             .when(!is_hovered, gpui::Styled::border_1)
             .when(!det.enabled, gpui::Styled::border_dashed)
             .border_color(border)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(chip_top))
-                    .px_1p5()
-                    .py_px()
-                    .rounded(px(3.0))
-                    .bg(chip_bg)
-                    .border_1()
-                    .border_color(border)
-                    .text_size(px(9.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(chip_text)
-                    .whitespace_nowrap()
-                    .child(if det.enabled {
-                        det.kind.chip_label()
-                    } else {
-                        "SKIPPED"
-                    }),
-            )
+            .when(is_hovered, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(chip_top))
+                        .px_1p5()
+                        .py_px()
+                        .rounded(px(3.5))
+                        .bg(chip_bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow(pal.thumb_shadows())
+                        .text_size(px(9.5))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(chip_text)
+                        .whitespace_nowrap()
+                        .child(if det.enabled {
+                            det.kind.chip_label()
+                        } else {
+                            "SKIPPED"
+                        }),
+                )
+            })
     }
 
     fn render_drag_preview(&self, pal: &Palette) -> Option<AnyElement> {
@@ -2760,21 +2961,18 @@ impl KakusuWorkspace {
 
     fn render_explanation_strip(&self, session: &LoadedImage, pal: &Palette) -> impl IntoElement {
         let base = div()
-            .relative()
             .flex()
             .items_center()
-            .h(px(30.0))
-            .px_3()
-            .rounded(px(6.0))
-            .bg(pal.bg_surface)
-            .border_1()
-            .border_color(pal.border_subtle)
-            .text_size(px(12.0));
+            .gap_1p5()
+            .min_w_0()
+            .text_size(px(11.5));
 
         if self.view_mode == ViewMode::Split {
             return base
                 .text_color(pal.text_secondary)
-                .child("Drag left or right across the screenshot to inspect Before vs. After · Press B to return to overlays");
+                .child("Drag divider left or right to compare Before vs. After ·")
+                .child(Self::render_kbd("B", pal))
+                .child("Exit Split");
         }
 
         if let Some(idx) = self.hovered_detection
@@ -2832,24 +3030,25 @@ impl KakusuWorkspace {
                 );
         }
 
-        base.text_color(pal.text_muted).child(
-            "Hover any box to inspect · Click to toggle · Drag to redact manually · B for Split view",
-        )
+        base.text_color(pal.text_muted)
+            .child("Hover to inspect · Click to toggle · Drag to redact ·")
+            .child(Self::render_kbd("B", pal))
+            .child("Split")
     }
 
-    /// Spring-animated 4-segment Redaction Style switcher (`Blur | Pixelate | Solid | Label`).
+    /// Spring-animated 4-segment Redaction Style switcher (`1 Blur | 2 Pixel | 3 Solid | 4 Label`).
     fn render_style_switcher(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        const SEG_W: f32 = 64.0;
+        const SEG_W: f32 = 72.0;
         const PAD: f32 = 3.0;
         let active_idx = Self::style_index(self.config.style);
         let target_x = PAD + (active_idx as f32) * SEG_W;
         let total_w = PAD * 2.0 + SEG_W * 4.0;
 
         let styles = [
-            (RedactionStyle::Blur, "Blur"),
-            (RedactionStyle::Pixelate, "Pixelate"),
-            (RedactionStyle::Solid, "Solid"),
-            (RedactionStyle::Label, "Label"),
+            (RedactionStyle::Blur, "1", "Blur"),
+            (RedactionStyle::Pixelate, "2", "Pixel"),
+            (RedactionStyle::Solid, "3", "Solid"),
+            (RedactionStyle::Label, "4", "Label"),
         ];
 
         div()
@@ -2859,7 +3058,7 @@ impl KakusuWorkspace {
             .w(px(total_w))
             .h(px(32.0))
             .p(px(PAD))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .bg(pal.bg_track)
             .border_1()
             .border_color(pal.border_subtle)
@@ -2869,7 +3068,7 @@ impl KakusuWorkspace {
                     .top(px(PAD))
                     .h(px(24.0))
                     .w(px(SEG_W))
-                    .rounded(px(4.0))
+                    .rounded(px(4.5))
                     .bg(pal.bg_elevated)
                     .border_1()
                     .border_color(pal.thumb_border)
@@ -2880,7 +3079,7 @@ impl KakusuWorkspace {
                         |el, x| el.left(px(x)),
                     ),
             )
-            .children(styles.into_iter().map(|(style, label)| {
+            .children(styles.into_iter().map(|(style, key_hint, label)| {
                 let is_active = self.config.style == style;
                 div()
                     .id(("style-seg", Self::style_index(style)))
@@ -2891,7 +3090,8 @@ impl KakusuWorkspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.0))
+                    .gap_1()
+                    .text_size(px(11.5))
                     .font_weight(if is_active {
                         gpui::FontWeight::SEMIBOLD
                     } else {
@@ -2906,6 +3106,13 @@ impl KakusuWorkspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.handle_set_style(style, window, cx);
                     }))
+                    .child(
+                        div()
+                            .font_family(Self::monospace_font())
+                            .text_size(px(9.5))
+                            .text_color(pal.text_muted)
+                            .child(key_hint),
+                    )
                     .child(label)
             }))
     }
@@ -2985,6 +3192,16 @@ impl KakusuWorkspace {
     fn render_empty_bottom_bar(pal: &Palette) -> AnyElement {
         let m = Self::shortcut_mod();
         let cap = DesktopBridge::capture_hotkey_label();
+        let hints = [
+            (format!("{m}V"), "Paste"),
+            (format!("{m}O"), "Open"),
+            (cap.to_string(), "Capture"),
+            ("1-4".to_string(), "Style"),
+            ("B".to_string(), "Split"),
+            ("H".to_string(), "Overlays"),
+            ("⇧⏎".to_string(), "Copy & Hide"),
+        ];
+
         div()
             .flex()
             .items_center()
@@ -2994,12 +3211,23 @@ impl KakusuWorkspace {
             .border_t_1()
             .border_color(pal.border_subtle)
             .bg(pal.bg_chrome)
-            .text_size(px(12.0))
+            .text_size(px(11.5))
             .text_color(pal.text_muted)
-            .child(format!(
-                "{m}V Paste  ·  {m}O Open  ·  {cap} Capture  ·  Enter Copy  ·  {m}S Save  ·  B Split  ·  Esc Reset"
-            ))
-            .child("Zero telemetry  ·  Zero disk writes")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .children(hints.into_iter().map(|(key, label)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(Self::render_kbd(key, pal))
+                            .child(label)
+                    })),
+            )
+            .child("Zero telemetry · Zero disk writes")
             .into_any_element()
     }
 
@@ -3091,16 +3319,13 @@ impl KakusuWorkspace {
                     .active(|s| s.bg(pal.bg_active))
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .text_size(px(12.5))
+                    .shadow(pal.control_shadows())
+                    .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(pal.text_primary)
+                    .child(icon(icon_paths::DOWNLOAD, 13.0, pal.text_secondary))
                     .child("Save PNG")
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(pal.text_muted)
-                            .child(format!("{}S", Self::shortcut_mod())),
-                    ),
+                    .child(Self::render_kbd(format!("{}S", Self::shortcut_mod()), pal)),
             )
             .child(
                 div()
@@ -3118,24 +3343,25 @@ impl KakusuWorkspace {
                     .bg(if copied { pal.jade } else { pal.accent })
                     .hover(|s| s.bg(if copied { pal.jade } else { pal.accent_hover }))
                     .active(|s| s.bg(if copied { pal.jade } else { pal.accent_active }))
-                    .text_size(px(13.0))
+                    .shadow(pal.primary_shadows())
+                    .text_size(px(12.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(pal.accent_text)
+                    .child(icon(
+                        if copied {
+                            icon_paths::CHECK
+                        } else {
+                            icon_paths::COPY
+                        },
+                        13.5,
+                        pal.accent_text,
+                    ))
                     .child(if copied {
-                        "Copied ✓"
+                        "Copied clean PNG"
                     } else {
                         "Copy clean image"
                     })
-                    .when(!copied, |this| {
-                        this.child(
-                            div()
-                                .px_1()
-                                .rounded(px(3.0))
-                                .bg(gpui::rgba(0x0000_002e))
-                                .text_size(px(11.0))
-                                .child("⏎"),
-                        )
-                    }),
+                    .when(!copied, |this| this.child(Self::render_kbd_on_accent("⏎"))),
             )
     }
 
@@ -3181,6 +3407,7 @@ impl KakusuWorkspace {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let knob_x = if active { 15.5_f32 } else { 2.5_f32 };
         div()
             .id(id)
             .cursor_pointer()
@@ -3190,9 +3417,9 @@ impl KakusuWorkspace {
             .justify_between()
             .gap_3()
             .p_2p5()
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .bg(pal.bg_surface)
-            .hover(|s| s.bg(pal.bg_hover))
+            .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
             .border_1()
             .border_color(pal.border_subtle)
             .child(
@@ -3226,11 +3453,16 @@ impl KakusuWorkspace {
                         div()
                             .absolute()
                             .top(px(2.5))
-                            .left(px(if active { 15.0 } else { 2.5 }))
                             .w(px(12.0))
                             .h(px(12.0))
                             .rounded_full()
-                            .bg(pal.accent_text),
+                            .bg(pal.accent_text)
+                            .shadow(pal.thumb_shadows())
+                            .with_spring(
+                                SharedString::from(format!("settings-knob-{id}")),
+                                SpringAnimation::new(CRISP_SPRING).to(knob_x),
+                                |el, x| el.left(px(x)),
+                            ),
                     ),
             )
     }
@@ -3456,8 +3688,7 @@ impl KakusuWorkspace {
                             .items_center()
                             .justify_center()
                             .hover(|s| s.bg(pal.bg_hover))
-                            .text_color(pal.text_primary)
-                            .child("−"),
+                            .child(icon(icon_paths::MINUS, 11.5, pal.text_primary)),
                     )
                     .child(
                         div()
@@ -3468,6 +3699,7 @@ impl KakusuWorkspace {
                             .border_l_1()
                             .border_r_1()
                             .border_color(pal.border_subtle)
+                            .font_family(Self::monospace_font())
                             .text_size(px(11.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
@@ -3486,8 +3718,7 @@ impl KakusuWorkspace {
                             .items_center()
                             .justify_center()
                             .hover(|s| s.bg(pal.bg_hover))
-                            .text_color(pal.text_primary)
-                            .child("+"),
+                            .child(icon(icon_paths::PLUS, 11.5, pal.text_primary)),
                     ),
             )
     }
@@ -3587,6 +3818,10 @@ impl KakusuWorkspace {
             .flex()
             .items_center()
             .justify_between()
+            .px_5()
+            .py_4()
+            .border_b_1()
+            .border_color(pal.border_subtle)
             .child(
                 div()
                     .flex()
@@ -3596,13 +3831,7 @@ impl KakusuWorkspace {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(pal.text_primary)
                     .child("Settings")
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .text_color(pal.text_muted)
-                            .child(format!("{},", Self::shortcut_mod())),
-                    ),
+                    .child(Self::render_kbd(format!("{},", Self::shortcut_mod()), pal)),
             )
             .child(
                 div()
@@ -3619,8 +3848,7 @@ impl KakusuWorkspace {
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
-                    .text_color(pal.text_secondary)
-                    .child("✕"),
+                    .child(icon(icon_paths::CLOSE, 13.5, pal.text_secondary)),
             )
     }
 
@@ -3664,6 +3892,7 @@ impl KakusuWorkspace {
             |p| p.display().to_string(),
         );
         let custom_count = self.config.custom_rules.len();
+        let drawer_gen = self.settings_generation as usize;
 
         div()
             .id("settings-backdrop")
@@ -3682,33 +3911,44 @@ impl KakusuWorkspace {
             .bg(rgba(0x0000_0048))
             .flex()
             .justify_end()
+            .overflow_hidden()
             .child(
                 div()
                     .id("settings-panel")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .w(px(356.0))
+                    .w(px(364.0))
                     .h_full()
                     .bg(pal.bg_chrome)
                     .border_l_1()
                     .border_color(pal.border_strong)
                     .shadow(pal.stage_shadows())
-                    .p_5()
                     .flex()
                     .flex_col()
-                    .gap_4()
                     .overflow_hidden()
                     .child(Self::render_settings_header(pal, cx))
-                    .child(self.render_settings_workflow(pal, cx))
-                    .child(self.render_settings_ocr_engine(pal, cx))
-                    .child(self.render_settings_regions(pal, cx))
-                    .child(self.render_settings_padding(pal, cx))
-                    .child(self.render_settings_allowlist(pal, cx))
                     .child(
                         div()
-                            .mt_auto()
-                            .pt_3()
+                            .id("settings-scroll-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_5()
+                            .py_4()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(self.render_settings_workflow(pal, cx))
+                            .child(self.render_settings_ocr_engine(pal, cx))
+                            .child(self.render_settings_regions(pal, cx))
+                            .child(self.render_settings_padding(pal, cx))
+                            .child(self.render_settings_allowlist(pal, cx)),
+                    )
+                    .child(
+                        div()
+                            .px_5()
+                            .py_3()
                             .border_t_1()
                             .border_color(pal.border_subtle)
                             .flex()
@@ -3730,7 +3970,17 @@ impl KakusuWorkspace {
                                     .text_color(pal.text_muted)
                                     .child(cfg_path),
                             ),
+                    )
+                    .with_animation(
+                        ("settings-slide", drawer_gen),
+                        Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                        |el, delta| el.mr(px((delta - 1.0) * 32.0)).opacity(delta),
                     ),
+            )
+            .with_animation(
+                ("settings-fade", drawer_gen),
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                gpui::Styled::opacity,
             )
     }
     fn attach_workspace_actions(el: gpui::Div, cx: &Context<Self>) -> gpui::Div {
@@ -3778,6 +4028,9 @@ impl KakusuWorkspace {
         }))
         .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| {
             this.handle_toggle_split(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleOverlays, _, cx| {
+            this.handle_toggle_overlays(cx);
         }))
         .on_action(cx.listener(|_, _: &CaptureScreen, _, cx| {
             Self::handle_capture_screen(cx);

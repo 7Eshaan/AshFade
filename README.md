@@ -104,6 +104,7 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `1` / `2` / `3` / `4` | Switch redaction style (`Blur` / `Pixelate` / `Solid` / `Label`) |
 | `Space` | Toggle Before (original) / After (redacted) |
 | `B` | Toggle draggable Before / After split-screen slider |
+| `H` | Show / hide detection overlay outlines for a pure clean preview |
 | `Click box` | Toggle an individual detection on/off (hover to inspect *why* it was flagged; `Right-click` to add false positives to your allowlist) |
 | `Drag on image` | Add a manual redaction region (`Right-click` to delete) |
 | `⌘Z` / `⌘⇧Z` | Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z` on Windows/Linux) |
