@@ -1,5 +1,6 @@
 //! Background OCR engine management, detection, redaction, and GPUI `RenderImage` conversion.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ use gpui::RenderImage;
 use image::{Frame, RgbImage, RgbaImage};
 use kakusu_core::locate::DocumentIndex;
 use kakusu_core::{
-    Allowlist, CustomRule, CustomRulesDetector, Detection, OcrBackend, OcrOutput, Preset,
+    Allowlist, BBox, CustomRule, CustomRulesDetector, Detection, OcrBackend, OcrOutput, Preset,
     RedactionStyle, Region, default_detectors, detect_qr_codes, encode_clean_png, redact_in_place,
 };
 use kakusu_ocr::OcrsBackend;
@@ -96,6 +97,7 @@ impl OcrEngineHandle {
         custom_rules: &[CustomRule],
         allowlist: &Allowlist,
         padding_px: u32,
+        detect_qr: bool,
     ) -> Result<ScanResult> {
         let started = Instant::now();
         let engine = self.acquire()?;
@@ -105,7 +107,7 @@ impl OcrEngineHandle {
         if let Ok(mut slot) = self.inner.lock() {
             slot.last_used = Instant::now();
         }
-        let mut detections = run_detectors_on_ocr(
+        let (mut detections, matched_texts) = run_detectors_on_ocr(
             &ocr,
             image.width(),
             image.height(),
@@ -115,11 +117,14 @@ impl OcrEngineHandle {
             allowlist,
             padding_px,
         );
-        detections.extend(detect_qr_codes(image, padding_px));
-        detections.sort_by_key(|d| (d.rect.y, d.rect.x));
+        if detect_qr {
+            detections.extend(detect_qr_codes(image, padding_px));
+            detections.sort_by_key(|d| (d.rect.y, d.rect.x));
+        }
         Ok(ScanResult {
             ocr,
             detections,
+            matched_texts,
             elapsed_ms: started.elapsed().as_millis(),
         })
     }
@@ -129,11 +134,14 @@ impl OcrEngineHandle {
 pub(crate) struct ScanResult {
     pub(crate) ocr: OcrOutput,
     pub(crate) detections: Vec<Detection>,
+    /// In-memory-only map from detection bounding box to its matched OCR text,
+    /// used exclusively for one-click right-click allowlisting (never logged or serialized).
+    pub(crate) matched_texts: HashMap<BBox, String>,
     pub(crate) elapsed_ms: u128,
 }
 
 /// Re-runs all text detectors against cached [`OcrOutput`] in sub-millisecond time
-/// (used when switching presets without re-running OCR).
+/// (used when switching presets, regions, padding, or allowlist without re-running OCR).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_detectors_on_ocr(
     ocr: &OcrOutput,
@@ -144,7 +152,7 @@ pub(crate) fn run_detectors_on_ocr(
     custom_rules: &[CustomRule],
     allowlist: &Allowlist,
     padding_px: u32,
-) -> Vec<Detection> {
+) -> (Vec<Detection>, HashMap<BBox, String>) {
     let index = DocumentIndex::from_ocr(ocr);
     let mut detectors = default_detectors(regions);
     if !custom_rules.is_empty() {
@@ -163,7 +171,42 @@ pub(crate) fn run_detectors_on_ocr(
         }
     }
 
-    index.locate(&matches, padding_px, image_width, image_height)
+    let detections = index.locate(&matches, padding_px, image_width, image_height);
+
+    // Map each located box back to its highest-confidence matched token strictly in memory
+    // so users can right-click false positives to add them to the allowlist.
+    let mut matched_texts: HashMap<BBox, String> = HashMap::new();
+    for m in &matches {
+        let Some(slice) = index.text.get(m.span.clone()) else {
+            continue;
+        };
+        let trimmed = slice.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let located = index.locate(
+            std::slice::from_ref(m),
+            padding_px,
+            image_width,
+            image_height,
+        );
+        for single in located {
+            if let Some(target) = detections
+                .iter()
+                .find(|d| boxes_intersect(d.rect, single.rect))
+            {
+                matched_texts
+                    .entry(target.rect)
+                    .or_insert_with(|| trimmed.to_owned());
+            }
+        }
+    }
+
+    (detections, matched_texts)
+}
+
+const fn boxes_intersect(a: BBox, b: BBox) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 
 /// Produces an irreversibly redacted `RgbImage` and its metadata-free PNG bytes.

@@ -103,13 +103,15 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `Enter` | Irreversibly redact & copy clean, metadata-free PNG back to clipboard |
 | `Space` | Toggle Before (original) / After (redacted) |
 | `B` | Toggle draggable Before / After split-screen slider |
-| `Click box` | Toggle an individual detection on/off (hover to inspect *why* it was flagged) |
+| `Click box` | Toggle an individual detection on/off (hover to inspect *why* it was flagged; `Right-click` to add false positives to your allowlist) |
 | `Drag on image` | Add a manual redaction region (`Right-click` to delete) |
 | `⌘Z` / `⌘⇧Z` | Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z` on Windows/Linux) |
 | `⌘S` / `Ctrl+S` | Save clean metadata-free PNG to disk |
 | `⌘O` / `Ctrl+O` | Open image file |
-| `⌘⇧6` / `Ctrl+Shift+6` | Global hotkey screen capture → scan |
-| `Esc` | Clear screenshot from memory (press again to hide window to menu bar / Dock; `⌘Q` / `Ctrl+Q` quits) |
+| `⌘⇧6` / `Ctrl+Shift+6` | Interactive crosshair region-selection capture (`Enter` for full screen, `Esc` to cancel) |
+| `⌘+` / `⌘-` / `⌘0` | Zoom in / out / fit (`Cmd/Ctrl + Scroll` to zoom, scroll or middle-drag to pan) |
+| `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, Regional PII packs, padding, Allowlist) |
+| `Esc` | Close settings / clear screenshot from memory (press again to hide window to menu bar / Dock; `⌘Q` / `Ctrl+Q` quits) |
 
 **Auto-Watch mode (opt-in):** Click **`Auto-Watch: Off`** in the header (or the system tray menu). Whenever you take a screenshot to your clipboard, Kakusu automatically scans it in the background, replaces the clipboard with the clean redacted PNG if secrets are found, and flashes an emerald **✓** badge in the system tray.
 

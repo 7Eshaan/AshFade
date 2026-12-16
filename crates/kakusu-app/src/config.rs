@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::theme::ThemeMode;
 
 /// User preferences persisted in plain TOML.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct AppConfig {
@@ -29,6 +30,8 @@ pub(crate) struct AppConfig {
     pub(crate) auto_watch: bool,
     /// Brief (< 400 ms) scanline sweep animation when detections appear.
     pub(crate) scan_animation: bool,
+    /// Scan image pixels for QR codes (2FA TOTP, Wi-Fi credentials, auth links).
+    pub(crate) detect_qr_codes: bool,
     /// Enabled regional PII packs (India, US, EU).
     pub(crate) regions: Vec<Region>,
     /// Pixel padding around detected secret boxes.
@@ -48,6 +51,7 @@ impl Default for AppConfig {
             auto_copy: false,
             auto_watch: false,
             scan_animation: true,
+            detect_qr_codes: true,
             regions: Vec::new(),
             padding_px: 4,
             allowlist: Allowlist::default(),

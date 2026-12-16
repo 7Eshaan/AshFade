@@ -8,6 +8,7 @@
 //!   scanning / checkmark draw-in animations.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -17,17 +18,17 @@ use std::time::{Duration, Instant};
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, ExternalPaths, FocusHandle, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage,
-    SharedString, SpringAnimation, SpringConfig, Task, Window, WindowControlArea, actions, canvas,
-    div, ease_out_quint, fill, img, linear_color_stop, linear_gradient, point, prelude::*,
-    pulsating_between, px, size,
+    ScrollDelta, ScrollEvent, SharedString, SpringAnimation, SpringConfig, Task, Window,
+    WindowControlArea, actions, canvas, div, ease_out_quint, fill, img, linear_color_stop,
+    linear_gradient, point, prelude::*, pulsating_between, px, rgba, size,
 };
 use image::RgbImage;
 use kakusu_core::{
-    BBox, Confidence, Detection, OcrOutput, Preset, RedactionStyle, SecretKind, redact_in_place,
+    Allowlist, BBox, Confidence, Detection, OcrOutput, Preset, RedactionStyle, Region, SecretKind,
+    detect_qr_codes, redact_in_place,
 };
 
 use crate::KakusuRuntime;
-use crate::capture;
 use crate::clipboard;
 use crate::config::AppConfig;
 use crate::desktop::{DesktopBridge, TRAY_SUCCESS_FRAMES};
@@ -44,12 +45,12 @@ pub(crate) enum LaunchAction {
     None,
     /// Immediately paste and scan the current clipboard image.
     Paste,
-    /// Immediately capture the primary display and scan it.
-    CaptureScreen,
     /// Open and scan a specific image path from disk.
     OpenFile(PathBuf),
-    /// Load an already-captured RGB frame directly (used by headless screen capture).
+    /// Load an already-captured RGB frame directly (used by interactive region capture).
     LoadedImage(RgbImage),
+    /// Surface an actionable error toast (e.g., screen recording permission denied).
+    ShowError(String),
 }
 
 /// Critically-damped spring (`zeta ≈ 1.0`, zero bounce/overshoot, settles in ~220 ms)
@@ -71,6 +72,10 @@ pub(crate) mod app_actions {
             TogglePreview,
             ToggleSplit,
             CaptureScreen,
+            ZoomIn,
+            ZoomOut,
+            ZoomReset,
+            ToggleSettings,
             EscapeAction,
             Quit,
         ]
@@ -79,7 +84,7 @@ pub(crate) mod app_actions {
 
 use app_actions::{
     CaptureScreen, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo, SavePng,
-    TogglePreview, ToggleSplit, Undo,
+    TogglePreview, ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Active display mode for the screenshot canvas.
@@ -110,6 +115,7 @@ struct LoadedImage {
     redacted_render: Option<Arc<RenderImage>>,
     ocr: Option<OcrOutput>,
     detections: Vec<Detection>,
+    matched_texts: HashMap<BBox, String>,
     history: History<Vec<Detection>>,
     scan_ms: Option<u128>,
 }
@@ -138,6 +144,10 @@ pub(crate) struct KakusuWorkspace {
     session: Option<LoadedImage>,
     image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     drag_selection: Option<DragSelection>,
+    pan_drag: Option<(Point<Pixels>, (f32, f32))>,
+    zoom: f32,
+    pan: (f32, f32),
+    settings_open: bool,
     dragging_split: bool,
     split_ratio: f32,
     view_mode: ViewMode,
@@ -184,6 +194,10 @@ impl KakusuWorkspace {
             session: None,
             image_bounds: Rc::new(Cell::new(None)),
             drag_selection: None,
+            pan_drag: None,
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            settings_open: false,
             dragging_split: false,
             split_ratio: 0.5,
             view_mode: ViewMode::Redacted,
@@ -209,9 +223,9 @@ impl KakusuWorkspace {
         match launch_action {
             LaunchAction::None => {}
             LaunchAction::Paste => workspace.handle_paste(window, cx),
-            LaunchAction::CaptureScreen => Self::handle_capture_screen(window, cx),
             LaunchAction::OpenFile(path) => workspace.handle_open_path(&path, window, cx),
             LaunchAction::LoadedImage(rgb) => workspace.load_captured_image(rgb, window, cx),
+            LaunchAction::ShowError(msg) => workspace.show_toast(msg, true, window, cx),
         }
 
         workspace
@@ -341,32 +355,17 @@ impl KakusuWorkspace {
         self.load_image(rgb, false, window, cx);
     }
 
-    pub(crate) fn handle_capture_screen(window: &mut Window, cx: &mut Context<Self>) {
-        // Hide Kakusu out of the way so screen capture never snaps Kakusu's own window.
-        #[cfg(target_os = "windows")]
-        window.minimize_window();
-        #[cfg(not(target_os = "windows"))]
-        cx.hide();
+    pub(crate) fn show_error_toast(
+        &mut self,
+        msg: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_toast(msg, true, window, cx);
+    }
 
-        cx.spawn_in(window, async move |this, cx| {
-            // Brief settle delay so the OS compositor completes hiding the window before capture.
-            cx.background_executor()
-                .timer(Duration::from_millis(220))
-                .await;
-            let captured = cx
-                .background_executor()
-                .spawn(async { capture::capture_primary_screen() })
-                .await;
-            let _ = this.update_in(cx, |view, window, cx| {
-                cx.activate(true);
-                window.activate_window();
-                match captured {
-                    Ok(rgb) => view.load_image(rgb, false, window, cx),
-                    Err(err) => view.show_toast(format!("{err}"), true, window, cx),
-                }
-            });
-        })
-        .detach();
+    pub(crate) fn handle_capture_screen(cx: &mut Context<Self>) {
+        crate::start_interactive_capture(cx);
     }
 
     fn handle_external_drop(
@@ -490,11 +489,15 @@ impl KakusuWorkspace {
             redacted_render: None,
             ocr: None,
             detections: Vec::new(),
+            matched_texts: HashMap::new(),
             history: History::default(),
             scan_ms: None,
         });
         self.image_bounds.set(None);
         self.drag_selection = None;
+        self.pan_drag = None;
+        self.zoom = 1.0;
+        self.pan = (0.0, 0.0);
         self.dragging_split = false;
         self.hovered_detection = None;
         self.view_mode = ViewMode::Redacted;
@@ -540,6 +543,7 @@ impl KakusuWorkspace {
         let custom_rules = self.config.custom_rules.clone();
         let allowlist = self.config.allowlist.clone();
         let padding_px = self.config.padding_px;
+        let detect_qr = self.config.detect_qr_codes;
 
         let scan_task = cx.spawn_in(window, async move |this, cx| {
             let scan_outcome = cx
@@ -552,6 +556,7 @@ impl KakusuWorkspace {
                         &custom_rules,
                         &allowlist,
                         padding_px,
+                        detect_qr,
                     )?;
                     let mut preview = (*original).clone();
                     redact_in_place(&mut preview, &scan.detections, style);
@@ -579,6 +584,7 @@ impl KakusuWorkspace {
                             }
                             session.ocr = Some(scan.ocr);
                             session.detections = scan.detections;
+                            session.matched_texts = scan.matched_texts;
                             session.history.clear();
                             session.scan_ms = Some(scan.elapsed_ms);
                         }
@@ -788,22 +794,144 @@ impl KakusuWorkspace {
         }
     }
 
-    fn handle_remove_manual_detection(
+    fn handle_right_click_detection(
         &mut self,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(det) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.detections.get(index))
+            .cloned()
+        else {
+            return;
+        };
+
+        if det.kind == SecretKind::Manual {
+            if let Some(session) = self.session.as_mut() {
+                session.history.push(session.detections.clone());
+                session.detections.remove(index);
+                self.hovered_detection = None;
+                self.rebuild_redacted_preview(window, cx);
+            }
+            return;
+        }
+
+        if det.kind == SecretKind::QrCode {
+            self.show_toast(
+                "QR codes can be toggled by clicking or disabled in Settings",
+                false,
+                window,
+                cx,
+            );
+            return;
+        }
+
+        let matched = self
+            .session
+            .as_ref()
+            .and_then(|s| s.matched_texts.get(&det.rect))
+            .cloned();
+        if let Some(token) = matched {
+            let already_listed = self
+                .config
+                .allowlist
+                .exact
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(&token));
+            if !already_listed {
+                self.config.allowlist.allow_exact(token);
+                self.persist_config(cx);
+            }
+            self.rerun_detectors_on_cached_ocr(false, window, cx);
+            self.show_toast(
+                "Added to allowlist · Manage anytime in Settings",
+                false,
+                window,
+                cx,
+            );
+        } else {
+            self.handle_toggle_detection(index, window, cx);
+        }
+    }
+
+    fn handle_toggle_category(
+        &mut self,
+        kind: SecretKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let any_enabled = session
+            .detections
+            .iter()
+            .any(|d| d.kind == kind && d.enabled);
+        let next_state = !any_enabled;
+        session.history.push(session.detections.clone());
+        for det in &mut session.detections {
+            if det.kind == kind {
+                det.enabled = next_state;
+            }
+        }
+        self.rebuild_redacted_preview(window, cx);
+    }
+
+    fn rerun_detectors_on_cached_ocr(
+        &mut self,
+        refresh_qr: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(session) = self.session.as_mut()
-            && session
-                .detections
-                .get(index)
-                .is_some_and(|d| d.kind == SecretKind::Manual)
+            && let Some(ocr) = session.ocr.as_ref()
         {
             session.history.push(session.detections.clone());
-            session.detections.remove(index);
+            let preserved_manual: Vec<Detection> = session
+                .detections
+                .iter()
+                .filter(|d| d.kind == SecretKind::Manual)
+                .cloned()
+                .collect();
+            let preserved_qr: Vec<Detection> = if refresh_qr {
+                if self.config.detect_qr_codes {
+                    detect_qr_codes(&session.original, self.config.padding_px)
+                } else {
+                    Vec::new()
+                }
+            } else if self.config.detect_qr_codes {
+                session
+                    .detections
+                    .iter()
+                    .filter(|d| d.kind == SecretKind::QrCode)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            let (mut next, matched_texts) = run_detectors_on_ocr(
+                ocr,
+                session.original.width(),
+                session.original.height(),
+                self.config.preset,
+                &self.config.regions,
+                &self.config.custom_rules,
+                &self.config.allowlist,
+                self.config.padding_px,
+            );
+            next.extend(preserved_manual);
+            next.extend(preserved_qr);
+            next.sort_by_key(|d| (d.rect.y, d.rect.x));
+            session.detections = next;
+            session.matched_texts = matched_texts;
             self.hovered_detection = None;
             self.rebuild_redacted_preview(window, cx);
+        } else {
+            cx.notify();
         }
     }
 
@@ -847,32 +975,138 @@ impl KakusuWorkspace {
         }
         self.config.preset = preset;
         self.persist_config(cx);
-        if let Some(session) = self.session.as_mut()
-            && let Some(ocr) = session.ocr.as_ref()
-        {
-            session.history.push(session.detections.clone());
-            let preserved_boxes: Vec<Detection> = session
-                .detections
-                .iter()
-                .filter(|d| matches!(d.kind, SecretKind::Manual | SecretKind::QrCode))
-                .cloned()
-                .collect();
-            let mut next = run_detectors_on_ocr(
-                ocr,
-                session.original.width(),
-                session.original.height(),
-                self.config.preset,
-                &self.config.regions,
-                &self.config.custom_rules,
-                &self.config.allowlist,
-                self.config.padding_px,
-            );
-            next.extend(preserved_boxes);
-            next.sort_by_key(|d| (d.rect.y, d.rect.x));
-            session.detections = next;
-            self.hovered_detection = None;
-            self.rebuild_redacted_preview(window, cx);
+        self.rerun_detectors_on_cached_ocr(false, window, cx);
+    }
+
+    fn handle_toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        cx.notify();
+    }
+
+    fn handle_toggle_auto_copy(&mut self, cx: &mut Context<Self>) {
+        self.config.auto_copy = !self.config.auto_copy;
+        self.persist_config(cx);
+        cx.notify();
+    }
+
+    fn handle_toggle_scan_animation(&mut self, cx: &mut Context<Self>) {
+        self.config.scan_animation = !self.config.scan_animation;
+        self.persist_config(cx);
+        cx.notify();
+    }
+
+    fn handle_toggle_detect_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.detect_qr_codes = !self.config.detect_qr_codes;
+        self.persist_config(cx);
+        self.rerun_detectors_on_cached_ocr(true, window, cx);
+    }
+
+    fn handle_toggle_region(
+        &mut self,
+        region: Region,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pos) = self.config.regions.iter().position(|&r| r == region) {
+            self.config.regions.remove(pos);
         } else {
+            self.config.regions.push(region);
+        }
+        self.persist_config(cx);
+        self.rerun_detectors_on_cached_ocr(false, window, cx);
+    }
+
+    fn handle_adjust_padding(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let current = i32::try_from(self.config.padding_px).unwrap_or(4);
+        let next = (current + delta).clamp(0, 16) as u32;
+        if next == self.config.padding_px {
+            return;
+        }
+        self.config.padding_px = next;
+        self.persist_config(cx);
+        self.rerun_detectors_on_cached_ocr(true, window, cx);
+    }
+
+    fn handle_remove_allowlist_exact(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if idx < self.config.allowlist.exact.len() {
+            self.config.allowlist.exact.remove(idx);
+            self.persist_config(cx);
+            self.rerun_detectors_on_cached_ocr(false, window, cx);
+        }
+    }
+
+    fn handle_remove_allowlist_domain(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if idx < self.config.allowlist.domains.len() {
+            self.config.allowlist.domains.remove(idx);
+            self.persist_config(cx);
+            self.rerun_detectors_on_cached_ocr(false, window, cx);
+        }
+    }
+
+    fn handle_reset_allowlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.allowlist = Allowlist::default();
+        self.persist_config(cx);
+        self.rerun_detectors_on_cached_ocr(false, window, cx);
+        self.show_toast("Restored default allowlist", false, window, cx);
+    }
+
+    fn set_zoom(&mut self, next_zoom: f32, cx: &mut Context<Self>) {
+        let clamped = next_zoom.clamp(0.5, 4.0);
+        if (clamped - self.zoom).abs() < 0.005 {
+            return;
+        }
+        self.zoom = clamped;
+        if self.zoom <= 1.01 {
+            self.pan = (0.0, 0.0);
+        }
+        cx.notify();
+    }
+
+    fn handle_zoom_in(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.set_zoom(self.zoom * 1.25, cx);
+        }
+    }
+
+    fn handle_zoom_out(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.set_zoom(self.zoom / 1.25, cx);
+        }
+    }
+
+    fn handle_zoom_reset(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.zoom = 1.0;
+            self.pan = (0.0, 0.0);
+            cx.notify();
+        }
+    }
+
+    fn handle_canvas_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            return;
+        }
+        let (dx, dy) = match event.delta {
+            ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+            ScrollDelta::Lines(l) => (l.x * 24.0, l.y * 24.0),
+        };
+        if event.modifiers.platform || event.modifiers.control {
+            let factor = if dy > 0.0 { 1.12 } else { 1.0 / 1.12 };
+            self.set_zoom(self.zoom * factor, cx);
+        } else if self.zoom > 1.01 {
+            let limit = 480.0 * self.zoom;
+            self.pan.0 = (self.pan.0 + dx).clamp(-limit, limit);
+            self.pan.1 = (self.pan.1 + dy).clamp(-limit, limit);
             cx.notify();
         }
     }
@@ -951,6 +1185,15 @@ impl KakusuWorkspace {
     }
 
     fn handle_root_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some((start_pos, start_pan)) = self.pan_drag {
+            let limit = 480.0 * self.zoom.max(1.0);
+            let dx = f32::from(event.position.x) - f32::from(start_pos.x);
+            let dy = f32::from(event.position.y) - f32::from(start_pos.y);
+            self.pan.0 = (start_pan.0 + dx).clamp(-limit, limit);
+            self.pan.1 = (start_pan.1 + dy).clamp(-limit, limit);
+            cx.notify();
+            return;
+        }
         if self.dragging_split {
             self.update_split_from_point(event.position);
             cx.notify();
@@ -968,6 +1211,10 @@ impl KakusuWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pan_drag.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.dragging_split {
             self.dragging_split = false;
             self.update_split_from_point(event.position);
@@ -1049,9 +1296,15 @@ impl KakusuWorkspace {
     }
 
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drag_selection.is_some() || self.dragging_split {
+        if self.settings_open {
+            self.settings_open = false;
+            cx.notify();
+            return;
+        }
+        if self.drag_selection.is_some() || self.dragging_split || self.pan_drag.is_some() {
             self.drag_selection = None;
             self.dragging_split = false;
+            self.pan_drag = None;
             cx.notify();
             return;
         }
@@ -1065,6 +1318,8 @@ impl KakusuWorkspace {
             self.show_scan_spinner = false;
             self.scan_anim_progress = None;
             self.copied_confirm = false;
+            self.zoom = 1.0;
+            self.pan = (0.0, 0.0);
             self.view_mode = ViewMode::Redacted;
             self.hovered_detection = None;
             self.image_bounds.set(None);
@@ -1486,8 +1741,8 @@ impl KakusuWorkspace {
                 div()
                     .id("capture-screen-btn")
                     .cursor_pointer()
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        Self::handle_capture_screen(window, cx);
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        Self::handle_capture_screen(cx);
                     }))
                     .flex()
                     .items_center()
@@ -1535,6 +1790,40 @@ impl KakusuWorkspace {
                     .text_color(pal.text_secondary)
                     .child(self.config.theme.switch_glyph())
                     .child(self.config.theme.switch_label()),
+            )
+            .child(
+                div()
+                    .id("settings-toggle-btn")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.handle_toggle_settings(cx);
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(30.0))
+                    .h(px(30.0))
+                    .rounded(px(6.0))
+                    .bg(if self.settings_open {
+                        pal.accent_fill
+                    } else {
+                        pal.bg_elevated
+                    })
+                    .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
+                    .active(|s| s.bg(pal.bg_active))
+                    .border_1()
+                    .border_color(if self.settings_open {
+                        pal.accent_border
+                    } else {
+                        pal.border_subtle
+                    })
+                    .text_size(px(13.0))
+                    .text_color(if self.settings_open {
+                        pal.accent
+                    } else {
+                        pal.text_secondary
+                    })
+                    .child("⚙"),
             )
     }
 
@@ -1764,7 +2053,7 @@ impl KakusuWorkspace {
                 "Capture screen",
                 DesktopBridge::capture_hotkey_label().to_string(),
                 pal,
-                |_, window, cx| Self::handle_capture_screen(window, cx),
+                |_, _, cx| Self::handle_capture_screen(cx),
                 cx,
             ))
     }
@@ -1975,16 +2264,15 @@ impl KakusuWorkspace {
         )
     }
 
-    fn render_working_canvas(
+    fn render_screenshot_stage(
         &self,
         session: &LoadedImage,
+        display_w: f32,
+        display_h: f32,
+        scale: f32,
         pal: &Palette,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (display_w, display_h, scale) =
-            Self::compute_fit_rect(session.original.width(), session.original.height(), window);
-
         let base_image = match self.view_mode {
             ViewMode::Original => Arc::clone(&session.original_render),
             ViewMode::Redacted | ViewMode::Split => session
@@ -2020,50 +2308,272 @@ impl KakusuWorkspace {
         let drag_preview = self.render_drag_preview(pal);
 
         div()
+            .id("screenshot-stage")
+            .ml(px(self.pan.0))
+            .mt(px(self.pan.1))
+            .when(
+                self.view_mode == ViewMode::Split,
+                gpui::Styled::cursor_col_resize,
+            )
+            .when(
+                self.view_mode != ViewMode::Split,
+                gpui::Styled::cursor_crosshair,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.handle_canvas_mouse_down(event, cx);
+                }),
+            )
+            .relative()
+            .flex_shrink_0()
+            .w(px(display_w))
+            .h(px(display_h))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(pal.border_strong)
+            .shadow(pal.stage_shadows())
+            .child(img(base_image).w(px(display_w)).h(px(display_h)))
+            .child(bounds_tracker)
+            .when_some(split_layer, gpui::ParentElement::child)
+            .children(overlays)
+            .when_some(scanline, gpui::ParentElement::child)
+            .when_some(drag_preview, gpui::ParentElement::child)
+    }
+
+    fn render_working_canvas(
+        &self,
+        session: &LoadedImage,
+        pal: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (fit_w, fit_h, base_scale) =
+            Self::compute_fit_rect(session.original.width(), session.original.height(), window);
+        let display_w = fit_w * self.zoom;
+        let display_h = fit_h * self.zoom;
+        let scale = base_scale * self.zoom;
+
+        let category_bar = (self.view_mode != ViewMode::Split && !session.detections.is_empty())
+            .then(|| Self::render_category_bar(session, pal, cx));
+
+        div()
             .relative()
             .flex_1()
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
+            .justify_between()
             .px_6()
-            .pt_4()
+            .pt_3()
             .pb_3()
-            .gap_3()
+            .gap_2p5()
             .overflow_hidden()
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.handle_canvas_scroll(event, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if this.zoom > 1.01 {
+                        this.pan_drag = Some((event.position, this.pan));
+                        cx.notify();
+                    }
+                }),
+            )
             .child(Self::render_dot_grid_backdrop(pal))
             .child(
                 div()
-                    .id("screenshot-stage")
-                    .when(
-                        self.view_mode == ViewMode::Split,
-                        gpui::Styled::cursor_col_resize,
-                    )
-                    .when(
-                        self.view_mode != ViewMode::Split,
-                        gpui::Styled::cursor_crosshair,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            this.handle_canvas_mouse_down(event, cx);
-                        }),
-                    )
                     .relative()
-                    .w(px(display_w))
-                    .h(px(display_h))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(pal.border_strong)
-                    .shadow(pal.stage_shadows())
-                    .child(img(base_image).w(px(display_w)).h(px(display_h)))
-                    .child(bounds_tracker)
-                    .when_some(split_layer, gpui::ParentElement::child)
-                    .children(overlays)
-                    .when_some(scanline, gpui::ParentElement::child)
-                    .when_some(drag_preview, gpui::ParentElement::child),
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        self.render_screenshot_stage(session, display_w, display_h, scale, pal, cx),
+                    )
+                    .child(self.render_zoom_hud(pal, cx)),
             )
+            .when_some(category_bar, gpui::ParentElement::child)
             .child(self.render_explanation_strip(session, pal))
+    }
+
+    fn render_zoom_hud(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let pct = (self.zoom * 100.0).round() as u32;
+        let is_zoomed = (self.zoom - 1.0).abs() > 0.01;
+
+        div()
+            .absolute()
+            .left_0()
+            .bottom_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .flex()
+            .items_center()
+            .h(px(28.0))
+            .rounded(px(6.0))
+            .bg(pal.bg_surface)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .shadow(pal.thumb_shadows())
+            .overflow_hidden()
+            .text_size(px(11.5))
+            .child(
+                div()
+                    .id("zoom-out-btn")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.handle_zoom_out(cx)))
+                    .w(px(26.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(pal.bg_hover))
+                    .text_color(pal.text_secondary)
+                    .child("−"),
+            )
+            .child(
+                div()
+                    .id("zoom-reset-btn")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.handle_zoom_reset(cx)))
+                    .px_2()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(pal.border_subtle)
+                    .hover(|s| s.bg(pal.bg_hover))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if is_zoomed {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    })
+                    .child(format!("{pct}%")),
+            )
+            .child(
+                div()
+                    .id("zoom-in-btn")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.handle_zoom_in(cx)))
+                    .w(px(26.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(pal.bg_hover))
+                    .text_color(pal.text_secondary)
+                    .child("+"),
+            )
+            .when(is_zoomed, |this| {
+                this.child(
+                    div()
+                        .id("zoom-fit-btn")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.handle_zoom_reset(cx)))
+                        .px_2()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .border_l_1()
+                        .border_color(pal.border_subtle)
+                        .hover(|s| s.bg(pal.bg_hover))
+                        .text_size(px(11.0))
+                        .text_color(pal.accent)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("Fit"),
+                )
+            })
+    }
+
+    fn render_category_bar(session: &LoadedImage, pal: &Palette, cx: &Context<Self>) -> AnyElement {
+        const ORDER: &[SecretKind] = &[
+            SecretKind::ApiKey,
+            SecretKind::PrivateKey,
+            SecretKind::Token,
+            SecretKind::EnvSecret,
+            SecretKind::Financial,
+            SecretKind::GovernmentId,
+            SecretKind::Email,
+            SecretKind::Phone,
+            SecretKind::NetworkAddress,
+            SecretKind::QrCode,
+            SecretKind::HostPath,
+            SecretKind::HighEntropy,
+            SecretKind::Manual,
+        ];
+
+        let mut groups: Vec<(SecretKind, usize, usize)> = Vec::new();
+        for &kind in ORDER {
+            let total = session.detections.iter().filter(|d| d.kind == kind).count();
+            if total > 0 {
+                let enabled = session
+                    .detections
+                    .iter()
+                    .filter(|d| d.kind == kind && d.enabled)
+                    .count();
+                groups.push((kind, enabled, total));
+            }
+        }
+
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_wrap()
+            .gap_1p5()
+            .children(
+                groups
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (kind, enabled, total))| {
+                        let (border, _fill, chip_bg, chip_text) = pal.kind_colors(kind);
+                        let active = enabled > 0;
+                        div()
+                            .id(("cat-pill", i))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.handle_toggle_category(kind, window, cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2()
+                            .h(px(24.0))
+                            .rounded(px(4.0))
+                            .bg(if active { chip_bg } else { pal.bg_surface })
+                            .border_1()
+                            .border_color(if active { border } else { pal.border_subtle })
+                            .hover(|s| s.border_color(border))
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if active { chip_text } else { pal.text_muted })
+                            .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(if active {
+                                border
+                            } else {
+                                pal.text_muted
+                            }))
+                            .child(kind.chip_label())
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .opacity(0.8)
+                                    .child(if enabled == total {
+                                        format!("{total}")
+                                    } else {
+                                        format!("{enabled}/{total}")
+                                    }),
+                            )
+                    }),
+            )
+            .into_any_element()
     }
 
     fn render_detection_box(
@@ -2113,7 +2623,7 @@ impl KakusuWorkspace {
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.handle_remove_manual_detection(idx, window, cx);
+                    this.handle_right_click_detection(idx, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2226,10 +2736,16 @@ impl KakusuWorkspace {
                 } else {
                     "Click to hide · Right-click to remove"
                 }
+            } else if det.kind == SecretKind::QrCode {
+                if det.enabled {
+                    "Click to keep visible"
+                } else {
+                    "Skipped · Click to re-hide"
+                }
             } else if det.enabled {
-                "Click to keep visible"
+                "Click to skip · Right-click to allowlist"
             } else {
-                "Skipped · Click to re-hide"
+                "Skipped · Click to re-hide · Right-click to allowlist"
             };
 
             return base
@@ -2603,6 +3119,473 @@ impl KakusuWorkspace {
                 |el, delta| el.opacity(delta).mb(px((delta - 1.0) * 8.0)),
             )
     }
+
+    fn render_settings_toggle_row(
+        id: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
+        active: bool,
+        pal: &Palette,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_2p5()
+            .rounded(px(6.0))
+            .bg(pal.bg_surface)
+            .hover(|s| s.bg(pal.bg_hover))
+            .border_1()
+            .border_color(pal.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w(px(30.0))
+                    .h(px(17.0))
+                    .rounded_full()
+                    .bg(if active { pal.jade } else { pal.border_strong })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.5))
+                            .left(px(if active { 15.0 } else { 2.5 }))
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .rounded_full()
+                            .bg(pal.accent_text),
+                    ),
+            )
+    }
+
+    fn render_settings_regions(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let packs = [
+            (Region::India, "India", "Aadhaar · PAN · +91"),
+            (Region::Us, "US", "SSN"),
+            (Region::Eu, "EU", "VAT IDs"),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.text_muted)
+                    .child("REGIONAL PII PACKS"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .children(
+                        packs
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (region, name, desc))| {
+                                let active = self.config.regions.contains(&region);
+                                div()
+                                    .id(("region-pack", idx))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.handle_toggle_region(region, window, cx);
+                                    }))
+                                    .flex_1()
+                                    .p_2()
+                                    .rounded(px(6.0))
+                                    .bg(if active {
+                                        pal.accent_fill
+                                    } else {
+                                        pal.bg_surface
+                                    })
+                                    .hover(|s| s.border_color(pal.border_strong))
+                                    .border_1()
+                                    .border_color(if active {
+                                        pal.accent_border
+                                    } else {
+                                        pal.border_subtle
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(if active {
+                                                pal.accent
+                                            } else {
+                                                pal.text_primary
+                                            })
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(pal.text_muted)
+                                            .child(desc),
+                                    )
+                            }),
+                    ),
+            )
+    }
+
+    fn render_settings_padding(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .p_2p5()
+            .rounded(px(6.0))
+            .bg(pal.bg_surface)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
+                            .child("Redaction padding"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child("Extra border margin around secrets"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(28.0))
+                    .rounded(px(5.0))
+                    .bg(pal.bg_elevated)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("pad-dec-btn")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_adjust_padding(-1, window, cx);
+                            }))
+                            .w(px(26.0))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(pal.bg_hover))
+                            .text_color(pal.text_primary)
+                            .child("−"),
+                    )
+                    .child(
+                        div()
+                            .px_2p5()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(pal.border_subtle)
+                            .text_size(px(11.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(format!("{} px", self.config.padding_px)),
+                    )
+                    .child(
+                        div()
+                            .id("pad-inc-btn")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_adjust_padding(1, window, cx);
+                            }))
+                            .w(px(26.0))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(pal.bg_hover))
+                            .text_color(pal.text_primary)
+                            .child("+"),
+                    ),
+            )
+    }
+
+    fn render_settings_allowlist(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let exact_items = self.config.allowlist.exact.clone();
+        let domain_items = self.config.allowlist.domains.clone();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.text_muted)
+                            .child("ALLOWLIST (NEVER REDACT)"),
+                    )
+                    .child(
+                        div()
+                            .id("reset-allowlist-btn")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_reset_allowlist(window, cx);
+                            }))
+                            .text_size(px(11.0))
+                            .text_color(pal.accent)
+                            .hover(gpui::Styled::underline)
+                            .child("Reset defaults"),
+                    ),
+            )
+            .child(div().text_size(px(11.0)).text_color(pal.text_muted).child(
+                "Right-click any detected box on the canvas to add it here. Click × to remove.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .children(exact_items.into_iter().enumerate().map(|(idx, token)| {
+                        div()
+                            .id(("al-exact", idx))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.handle_remove_allowlist_exact(idx, window, cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(pal.bg_surface)
+                            .hover(|s| s.border_color(pal.accent_border))
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                            .text_size(px(11.0))
+                            .font_family(Self::monospace_font())
+                            .text_color(pal.text_primary)
+                            .child(token)
+                            .child(div().text_color(pal.text_muted).child("×"))
+                    }))
+                    .children(domain_items.into_iter().enumerate().map(|(idx, dom)| {
+                        div()
+                            .id(("al-dom", idx))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.handle_remove_allowlist_domain(idx, window, cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(pal.jade_bg)
+                            .hover(|s| s.border_color(pal.accent_border))
+                            .border_1()
+                            .border_color(pal.jade_border)
+                            .text_size(px(11.0))
+                            .font_family(Self::monospace_font())
+                            .text_color(pal.jade_text)
+                            .child(format!("*.{dom}"))
+                            .child(div().text_color(pal.text_muted).child("×"))
+                    })),
+            )
+    }
+
+    fn render_settings_header(pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(14.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.text_primary)
+                    .child("Settings")
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(pal.text_muted)
+                            .child(format!("{},", Self::shortcut_mod())),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-close-btn")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_open = false;
+                        cx.notify();
+                    }))
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(pal.bg_hover))
+                    .text_color(pal.text_secondary)
+                    .child("✕"),
+            )
+    }
+
+    fn render_settings_workflow(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Self::render_settings_toggle_row(
+                "set-auto-copy",
+                "Auto-Copy on paste",
+                "Copy clean PNG automatically after scanning",
+                self.config.auto_copy,
+                pal,
+                |this, _, cx| this.handle_toggle_auto_copy(cx),
+                cx,
+            ))
+            .child(Self::render_settings_toggle_row(
+                "set-detect-qr",
+                "Detect QR codes",
+                "Hide 2FA TOTP, Wi-Fi, and auth QR codes",
+                self.config.detect_qr_codes,
+                pal,
+                Self::handle_toggle_detect_qr,
+                cx,
+            ))
+            .child(Self::render_settings_toggle_row(
+                "set-scan-anim",
+                "Scanline animation",
+                "420 ms laser sweep when detections appear",
+                self.config.scan_animation,
+                pal,
+                |this, _, cx| this.handle_toggle_scan_animation(cx),
+                cx,
+            ))
+    }
+
+    fn render_settings_drawer(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let cfg_path = AppConfig::config_path().map_or_else(
+            || "~/.config/kakusu/config.toml".into(),
+            |p| p.display().to_string(),
+        );
+        let custom_count = self.config.custom_rules.len();
+
+        div()
+            .id("settings-backdrop")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.settings_open = false;
+                    cx.notify();
+                }),
+            )
+            .absolute()
+            .top(px(52.0))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(rgba(0x0000_0048))
+            .flex()
+            .justify_end()
+            .child(
+                div()
+                    .id("settings-panel")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .w(px(356.0))
+                    .h_full()
+                    .bg(pal.bg_chrome)
+                    .border_l_1()
+                    .border_color(pal.border_strong)
+                    .shadow(pal.stage_shadows())
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .overflow_hidden()
+                    .child(Self::render_settings_header(pal, cx))
+                    .child(self.render_settings_workflow(pal, cx))
+                    .child(self.render_settings_regions(pal, cx))
+                    .child(self.render_settings_padding(pal, cx))
+                    .child(self.render_settings_allowlist(pal, cx))
+                    .child(
+                        div()
+                            .mt_auto()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(pal.border_subtle)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(format!(
+                                        "{custom_count} custom regex rule(s) loaded from TOML"
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(Self::monospace_font())
+                                    .text_color(pal.text_muted)
+                                    .child(cfg_path),
+                            ),
+                    ),
+            )
+    }
 }
 
 impl Render for KakusuWorkspace {
@@ -2628,6 +3611,14 @@ impl Render for KakusuWorkspace {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     this.handle_root_mouse_up(event, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    if this.pan_drag.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_action(cx.listener(|this, _: &PasteImage, window, cx| {
@@ -2660,8 +3651,20 @@ impl Render for KakusuWorkspace {
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| {
                 this.handle_toggle_split(cx);
             }))
-            .on_action(cx.listener(|_, _: &CaptureScreen, window, cx| {
-                Self::handle_capture_screen(window, cx);
+            .on_action(cx.listener(|_, _: &CaptureScreen, _, cx| {
+                Self::handle_capture_screen(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                this.handle_zoom_in(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.handle_zoom_out(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                this.handle_zoom_reset(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| {
+                this.handle_toggle_settings(cx);
             }))
             .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
                 this.handle_escape(window, cx);
@@ -2678,6 +3681,9 @@ impl Render for KakusuWorkspace {
             .child(self.render_header(&pal, cx))
             .child(body)
             .child(self.render_bottom_bar(&pal, cx))
+            .when(self.settings_open, |this| {
+                this.child(self.render_settings_drawer(&pal, cx))
+            })
             .when_some(self.toast.as_ref(), |this, toast| {
                 this.child(Self::render_floating_toast(toast, &pal))
             })

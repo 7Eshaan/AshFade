@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod capture;
+mod capture_overlay;
 mod clipboard;
 mod config;
 mod desktop;
@@ -24,16 +25,17 @@ use std::time::Duration;
 use clap::Parser;
 use gpui::{
     App, Bounds, Global, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, point, prelude::*, px, size,
+    WindowKind, WindowOptions, point, prelude::*, px, size,
 };
 use gpui_platform::application;
 
+use crate::capture_overlay::CaptureOverlayView;
 use crate::config::AppConfig;
 use crate::desktop::{DesktopBridge, DesktopEvent, TRAY_SUCCESS_FRAMES};
 use crate::worker::{OcrEngineHandle, render_redacted_output};
 use crate::workspace::app_actions::{
     CaptureScreen, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo, SavePng,
-    TogglePreview, ToggleSplit, Undo,
+    TogglePreview, ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::workspace::{KakusuWorkspace, LaunchAction};
 
@@ -60,6 +62,7 @@ pub(crate) struct KakusuRuntime {
     pub(crate) config: AppConfig,
     pub(crate) pending_open_files: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) active_window: Option<WindowHandle<KakusuWorkspace>>,
+    pub(crate) capture_overlay: Option<WindowHandle<CaptureOverlayView>>,
     pub(crate) last_watch_seen_hash: Option<u64>,
     pub(crate) last_watch_written_hash: Option<u64>,
     pub(crate) headless_scanning: bool,
@@ -127,6 +130,7 @@ fn main() {
             config: initial_config,
             pending_open_files,
             active_window: None,
+            capture_overlay: None,
             last_watch_seen_hash: None,
             last_watch_written_hash: None,
             headless_scanning: false,
@@ -143,6 +147,12 @@ fn main() {
             {
                 runtime.active_window = None;
             }
+            if runtime
+                .capture_overlay
+                .is_some_and(|handle| handle.window_id() == closed_id)
+            {
+                runtime.capture_overlay = None;
+            }
         })
         .detach();
 
@@ -155,10 +165,14 @@ fn main() {
 
 fn register_menus_and_keybindings(cx: &mut App) {
     cx.set_menus(vec![
-        Menu::new("Kakusu").items(vec![MenuItem::action("Quit Kakusu", Quit)]),
+        Menu::new("Kakusu").items(vec![
+            MenuItem::action("Settings…", ToggleSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Kakusu", Quit),
+        ]),
         Menu::new("File").items(vec![
             MenuItem::action("Open Image…", OpenFile),
-            MenuItem::action("Capture Screen", CaptureScreen),
+            MenuItem::action("Capture Region / Screen", CaptureScreen),
             MenuItem::separator(),
             MenuItem::action("Save Clean PNG…", SavePng),
         ]),
@@ -172,6 +186,10 @@ fn register_menus_and_keybindings(cx: &mut App) {
         Menu::new("View").items(vec![
             MenuItem::action("Toggle Split View", ToggleSplit),
             MenuItem::action("Toggle Original / Redacted", TogglePreview),
+            MenuItem::separator(),
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::action("Reset Zoom", ZoomReset),
         ]),
     ]);
 
@@ -192,6 +210,16 @@ fn register_menus_and_keybindings(cx: &mut App) {
         KeyBinding::new("b", ToggleSplit, None),
         KeyBinding::new("cmd-shift-6", CaptureScreen, None),
         KeyBinding::new("ctrl-shift-6", CaptureScreen, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
+        KeyBinding::new("cmd-,", ToggleSettings, None),
+        KeyBinding::new("ctrl-,", ToggleSettings, None),
         KeyBinding::new("escape", EscapeAction, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-q", Quit, None),
@@ -199,17 +227,102 @@ fn register_menus_and_keybindings(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
+/// Captures the primary display cleanly (hiding Kakusu first if open) and launches the
+/// interactive borderless crosshair region-selection overlay (`⌘⇧6` / `Ctrl+Shift+6`).
+pub(crate) fn start_interactive_capture(cx: &mut App) {
+    if let Some(overlay) = cx.global::<KakusuRuntime>().capture_overlay {
+        let focused = overlay.update(cx, |_, window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        });
+        if focused.is_ok() {
+            return;
+        }
+        cx.global_mut::<KakusuRuntime>().capture_overlay = None;
+    }
+
+    let had_window = cx.global::<KakusuRuntime>().active_window.is_some();
+    if had_window {
+        #[cfg(target_os = "windows")]
+        if let Some(handle) = cx.global::<KakusuRuntime>().active_window {
+            let _ = handle.update(cx, |_, window, _| window.minimize_window());
+        }
+        #[cfg(not(target_os = "windows"))]
+        cx.hide();
+    }
+
+    cx.spawn(async move |cx| {
+        if had_window {
+            // Allow OS compositor to complete hiding/minimizing Kakusu before snapping the display.
+            cx.background_executor()
+                .timer(Duration::from_millis(220))
+                .await;
+        }
+
+        let captured = cx
+            .background_executor()
+            .spawn(async { capture::capture_primary_screen() })
+            .await;
+
+        cx.update(|cx| match captured {
+            Ok(rgb) => open_capture_overlay(rgb, had_window, cx),
+            Err(err) => {
+                tracing::error!(?err, "screen capture failed");
+                open_or_focus_window(LaunchAction::ShowError(err.to_string()), cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn open_capture_overlay(captured: image::RgbImage, restore_on_cancel: bool, cx: &mut App) {
+    let primary = cx.primary_display();
+    let display_id = primary.as_ref().map(|d| d.id());
+    let bounds = primary.as_ref().map_or_else(
+        || Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))),
+        |d| d.bounds(),
+    );
+
+    let open_task = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            focus: true,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id,
+            ..Default::default()
+        },
+        move |window, cx| {
+            cx.new(|cx| {
+                let focus_handle = cx.focus_handle();
+                focus_handle.focus(window, cx);
+                CaptureOverlayView::new(focus_handle, captured, restore_on_cancel)
+            })
+        },
+    );
+
+    cx.spawn(async move |cx| {
+        if let Ok(handle) = open_task.await {
+            cx.update(|cx| {
+                cx.global_mut::<KakusuRuntime>().capture_overlay = Some(handle);
+                cx.activate(true);
+            });
+        }
+    })
+    .detach();
+}
+
 /// Focuses the existing Kakusu window if open, or opens a fresh window reusing the warm OCR engine.
-fn open_or_focus_window(action: LaunchAction, cx: &mut App) {
+pub(crate) fn open_or_focus_window(action: LaunchAction, cx: &mut App) {
     if let Some(handle) = cx.global::<KakusuRuntime>().active_window {
         let mut action_slot = Some(action);
         let updated = handle.update(cx, |view, window, cx| {
             let act = action_slot.take().unwrap_or(LaunchAction::None);
             match act {
-                LaunchAction::CaptureScreen => {
-                    // Capture hides Kakusu first so we don't activate before snapping the screen.
-                    KakusuWorkspace::handle_capture_screen(window, cx);
-                }
                 LaunchAction::None => {
                     cx.activate(true);
                     window.activate_window();
@@ -228,6 +341,11 @@ fn open_or_focus_window(action: LaunchAction, cx: &mut App) {
                     cx.activate(true);
                     window.activate_window();
                     view.load_captured_image(rgb, window, cx);
+                }
+                LaunchAction::ShowError(msg) => {
+                    cx.activate(true);
+                    window.activate_window();
+                    view.show_error_toast(msg, window, cx);
                 }
             }
         });
@@ -312,25 +430,7 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
             open_or_focus_window(LaunchAction::None, cx);
         }
         DesktopEvent::CaptureScreen => {
-            if cx.global::<KakusuRuntime>().active_window.is_some() {
-                open_or_focus_window(LaunchAction::CaptureScreen, cx);
-            } else {
-                // Capture BEFORE opening the window so Kakusu never appears in its own screenshot.
-                cx.spawn(async move |cx| {
-                    let captured = cx
-                        .background_executor()
-                        .spawn(async { capture::capture_primary_screen() })
-                        .await;
-                    cx.update(|cx| match captured {
-                        Ok(rgb) => open_or_focus_window(LaunchAction::LoadedImage(rgb), cx),
-                        Err(err) => {
-                            tracing::error!(?err, "headless screen capture failed");
-                            open_or_focus_window(LaunchAction::CaptureScreen, cx);
-                        }
-                    });
-                })
-                .detach();
-            }
+            start_interactive_capture(cx);
         }
         DesktopEvent::ToggleAutoWatch => {
             if let Some(handle) = cx.global::<KakusuRuntime>().active_window {
@@ -499,6 +599,7 @@ fn run_headless_auto_clean(
                     &cfg.custom_rules,
                     &cfg.allowlist,
                     cfg.padding_px,
+                    cfg.detect_qr_codes,
                 )?;
                 if scan.detections.is_empty() {
                     return Ok::<_, anyhow::Error>(None);
