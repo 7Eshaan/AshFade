@@ -10,6 +10,12 @@ use kakusu_core::{BBox, OcrBackend, OcrError, OcrOutput, TextLine, Word};
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
 use rten::Model;
 
+#[cfg(target_os = "macos")]
+mod apple_vision;
+
+#[cfg(target_os = "macos")]
+pub use apple_vision::AppleVisionBackend;
+
 #[cfg(feature = "embedded-models")]
 const DETECTION_MODEL_BYTES: &[u8] = include_bytes!("../../../models/text-detection.onnx");
 
@@ -275,7 +281,7 @@ fn convert_text_line(
 /// Merges `TextLine` fragments that sit on the same visual horizontal row (significant vertical
 /// overlap) so headers like `Authorization: Bearer <token>` or JSON key-value pairs aren't
 /// broken across artificial newlines or out-of-order reading lines.
-fn merge_colinear_lines(mut lines: Vec<TextLine>) -> Vec<TextLine> {
+pub(crate) fn merge_colinear_lines(mut lines: Vec<TextLine>) -> Vec<TextLine> {
     if lines.len() <= 1 {
         return lines;
     }

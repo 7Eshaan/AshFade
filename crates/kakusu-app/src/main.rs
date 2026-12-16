@@ -117,11 +117,13 @@ fn main() {
         let engine = OcrEngineHandle::default();
         desktop.set_resting_icon(initial_config.auto_watch);
 
-        // Warm the neural OCR engine once off the UI thread so window opens feel instant.
+        // Warm the preferred offline OCR engine off the UI thread (Apple Vision on macOS,
+        // or embedded pure-Rust `ocrs` elsewhere) so the very first paste/capture feels instant.
         let warm_engine = engine.clone();
+        let initial_ocr_kind = initial_config.ocr_engine;
         cx.background_executor()
             .spawn(async move {
-                warm_engine.warm();
+                warm_engine.warm_for(initial_ocr_kind);
             })
             .detach();
 
@@ -662,6 +664,7 @@ fn run_headless_auto_clean(
             .spawn(async move {
                 let scan = engine.scan(
                     &rgb,
+                    cfg.ocr_engine,
                     cfg.preset,
                     &cfg.regions,
                     &cfg.custom_rules,

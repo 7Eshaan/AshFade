@@ -25,3 +25,8 @@ ocrs.workspace = true
 rten.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "objc2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["alloc", "NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSRange", "NSString"] }

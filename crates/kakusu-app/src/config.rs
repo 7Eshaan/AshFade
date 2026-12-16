@@ -12,6 +12,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemeMode;
 
+/// Offline OCR engine preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OcrEngineKind {
+    /// Native macOS Apple Vision (Neural Engine) when available; pure-Rust `ocrs` elsewhere.
+    #[default]
+    Auto,
+    /// Pure-Rust embedded `ocrs` + `rten` ONNX models (cross-platform).
+    Ocrs,
+    /// Native macOS Apple Vision (`VNRecognizeTextRequest`, Neural Engine).
+    AppleVision,
+}
+
+impl OcrEngineKind {
+    /// Returns `true` if this setting should use macOS Apple Vision on the current platform.
+    pub(crate) fn prefers_apple_vision(self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            matches!(self, Self::Auto | Self::AppleVision)
+                && kakusu_ocr::AppleVisionBackend::is_available()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = self;
+            false
+        }
+    }
+}
+
 /// User preferences persisted in plain TOML.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +52,8 @@ pub(crate) struct AppConfig {
     pub(crate) preset: Preset,
     /// UI color scheme (`dark` by default, `light` optional).
     pub(crate) theme: ThemeMode,
+    /// Offline OCR engine preference (`auto`, `apple_vision`, `ocrs`).
+    pub(crate) ocr_engine: OcrEngineKind,
     /// Zero-click mode: automatically copy the clean image back to clipboard once detection finishes.
     pub(crate) auto_copy: bool,
     /// Opt-in tray watcher: automatically detects new screenshots on the clipboard, redacts them,
@@ -48,6 +79,7 @@ impl Default for AppConfig {
             style: RedactionStyle::Blur,
             preset: Preset::Balanced,
             theme: ThemeMode::Dark,
+            ocr_engine: OcrEngineKind::Auto,
             auto_copy: false,
             auto_watch: false,
             scan_animation: true,

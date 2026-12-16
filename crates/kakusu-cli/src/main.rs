@@ -20,8 +20,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use image::RgbImage;
 use kakusu_core::{
-    Allowlist, CustomRule, Detection, OcrBackend, Pipeline, PipelineConfig, Preset, RedactionStyle,
-    Region, detectors_with_custom, encode_clean_png,
+    Allowlist, CustomRule, Detection, OcrBackend, OcrError, OcrOutput, Pipeline, PipelineConfig,
+    Preset, RedactionStyle, Region, detectors_with_custom, encode_clean_png,
 };
 use kakusu_ocr::OcrsBackend;
 use serde::{Deserialize, Serialize};
@@ -108,9 +108,67 @@ struct CommonOpts {
     #[arg(long)]
     no_qr: bool,
 
+    /// Offline OCR engine (`ocrs` portable pure-Rust default, or `vision` on macOS Neural Engine).
+    #[arg(long, value_enum, default_value_t = CliEngine::Ocrs)]
+    engine: CliEngine,
+
     /// Path to a TOML profile/rules file (auto-loads `.kakusu.toml` if present).
     #[arg(long)]
     config: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+enum CliEngine {
+    /// Portable pure-Rust embedded `ocrs` + `rten` ONNX models (default, cross-OS deterministic).
+    #[default]
+    Ocrs,
+    /// Native macOS Apple Vision (`VNRecognizeTextRequest`, Neural Engine).
+    Vision,
+}
+
+enum SelectedBackend {
+    Ocrs(OcrsBackend),
+    #[cfg(target_os = "macos")]
+    Vision(kakusu_ocr::AppleVisionBackend),
+}
+
+impl OcrBackend for SelectedBackend {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Ocrs(b) => b.name(),
+            #[cfg(target_os = "macos")]
+            Self::Vision(b) => b.name(),
+        }
+    }
+
+    fn recognize(&self, image: &RgbImage) -> std::result::Result<OcrOutput, OcrError> {
+        match self {
+            Self::Ocrs(b) => b.recognize(image),
+            #[cfg(target_os = "macos")]
+            Self::Vision(b) => b.recognize(image),
+        }
+    }
+}
+
+fn init_ocr_backend(engine: CliEngine) -> Result<SelectedBackend> {
+    match engine {
+        CliEngine::Ocrs => Ok(SelectedBackend::Ocrs(
+            OcrsBackend::from_embedded().context("initializing embedded OCR engine")?,
+        )),
+        CliEngine::Vision => {
+            #[cfg(target_os = "macos")]
+            {
+                Ok(SelectedBackend::Vision(
+                    kakusu_ocr::AppleVisionBackend::new()
+                        .context("initializing macOS Apple Vision OCR")?,
+                ))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                bail!("`--engine vision` is only available on macOS; use `--engine ocrs`")
+            }
+        }
+    }
 }
 
 /// Project-local `.kakusu.toml` or explicit `--config` profile.
@@ -394,7 +452,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     let (config, custom_rules) = build_pipeline_settings(&args.common, None)?;
 
     let started = Instant::now();
-    let backend = OcrsBackend::from_embedded().context("initializing embedded OCR engine")?;
+    let backend = init_ocr_backend(args.common.engine)?;
     let backend_name = backend.name();
     let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
     let pipeline = Pipeline::new(backend, detectors);
@@ -492,7 +550,7 @@ fn run_redact(cli: &Cli) -> Result<ExitCode> {
     let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
 
     let started = Instant::now();
-    let backend = OcrsBackend::from_embedded().context("initializing embedded OCR engine")?;
+    let backend = init_ocr_backend(cli.common.engine)?;
     let backend_name = backend.name();
     let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
     let pipeline = Pipeline::new(backend, detectors);
@@ -533,7 +591,7 @@ fn run_redact_clipboard(cli: &Cli) -> Result<ExitCode> {
     let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
 
     let started = Instant::now();
-    let backend = OcrsBackend::from_embedded().context("initializing embedded OCR engine")?;
+    let backend = init_ocr_backend(cli.common.engine)?;
     let backend_name = backend.name();
     let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
     let pipeline = Pipeline::new(backend, detectors);
@@ -590,7 +648,7 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
     let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
 
     let started = Instant::now();
-    let backend = OcrsBackend::from_embedded().context("initializing embedded OCR engine")?;
+    let backend = init_ocr_backend(cli.common.engine)?;
     let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
     let pipeline = Pipeline::new(backend, detectors);
 

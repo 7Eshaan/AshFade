@@ -286,3 +286,73 @@ fn recall_twofa_qr_modal_and_post_redaction_clean_check() {
         "secrets or QR code survived redaction: {remaining:?}"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recall_apple_vision_all_six_fixtures() {
+    use kakusu_ocr::AppleVisionBackend;
+
+    let backend = AppleVisionBackend::new().expect("Apple Vision available on macOS");
+    let pipeline = Pipeline::with_defaults(backend, &[]);
+    let config = PipelineConfig {
+        preset: Preset::Balanced,
+        style: RedactionStyle::Blur,
+        ..Default::default()
+    };
+
+    // 1. Dark terminal `.env` (5 secrets; 127.0.0.1 allowlisted)
+    let out = pipeline
+        .run(&load_fixture("terminal_env_fake.png"), &config)
+        .expect("vision terminal scan");
+    assert_eq!(out.detections.len(), 5, "terminal={:?}", out.detections);
+
+    // 2. Light dashboard (3 secrets; 127.0.0.1 allowlisted)
+    let out = pipeline
+        .run(&load_fixture("dashboard_light_fake.png"), &config)
+        .expect("vision dashboard scan");
+    assert_eq!(out.detections.len(), 3, "dashboard={:?}", out.detections);
+
+    // 3. Browser URL query params + DevTools headers (4 secrets; localhost allowlisted)
+    let out = pipeline
+        .run(&load_fixture("browser_url_devtools_fake.png"), &config)
+        .expect("vision browser scan");
+    assert_eq!(out.detections.len(), 4, "browser={:?}", out.detections);
+
+    // 4. Curl CLI + identity consistency (Apple Vision reads even muted-grey `whoami: jdoe`!)
+    let out = pipeline
+        .run(&load_fixture("curl_cli_terminal_fake.png"), &config)
+        .expect("vision curl scan");
+    let env_count = out
+        .detections
+        .iter()
+        .filter(|d| d.kind == SecretKind::EnvSecret)
+        .count();
+    let host_count = out
+        .detections
+        .iter()
+        .filter(|d| d.kind == SecretKind::HostPath)
+        .count();
+    assert_eq!(env_count, 2, "curl env={:?}", out.detections);
+    assert!(
+        host_count >= 4,
+        "expected Apple Vision to catch prompt + path + both consistent `jdoe` & `prod-bastion-07` (>= 4 HostPath), got {:?} (ocr={:?})",
+        out.detections,
+        out.ocr.lines
+    );
+
+    // 5. Modern AI/SaaS JSON keys (4 secrets; dev@example.com allowlisted)
+    let out = pipeline
+        .run(&load_fixture("modern_keys_json_fake.png"), &config)
+        .expect("vision modern keys scan");
+    assert_eq!(out.detections.len(), 4, "modern={:?}", out.detections);
+
+    // 6. 2FA QR modal + email + post-redaction clean re-scan
+    let out = pipeline
+        .run(&load_fixture("twofa_qr_modal_fake.png"), &config)
+        .expect("vision 2fa scan");
+    assert_eq!(out.detections.len(), 2, "twofa={:?}", out.detections);
+    let (_ocr2, remaining) = pipeline
+        .detect(&out.redacted, &config)
+        .expect("vision post-redaction check");
+    assert_eq!(remaining, Vec::new(), "remaining={remaining:?}");
+}

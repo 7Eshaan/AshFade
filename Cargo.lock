@@ -3275,6 +3275,9 @@ version = "0.2.1"
 dependencies = [
  "image",
  "kakusu-core",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "ocrs",
  "rten",
  "thiserror 2.0.21",

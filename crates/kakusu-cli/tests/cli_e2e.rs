@@ -151,3 +151,28 @@ fn cli_batch_directory_redaction_produces_clean_pngs() {
         String::from_utf8_lossy(&check.stderr)
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cli_apple_vision_engine_detects_all_five_fixture_secrets() {
+    let output = Command::new(kakusu_bin())
+        .args(["--engine", "vision", "--json"])
+        .arg(fixture_path())
+        .output()
+        .expect("run kakusu --engine vision --json");
+
+    assert!(
+        output.status.success(),
+        "kakusu --engine vision failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("valid JSON stdout");
+    assert_eq!(report["backend"], "apple-vision");
+    assert_eq!(
+        report["detections"].as_array().map(Vec::len),
+        Some(5),
+        "report={report}"
+    );
+}

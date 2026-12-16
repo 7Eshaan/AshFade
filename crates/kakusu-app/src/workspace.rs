@@ -30,7 +30,7 @@ use kakusu_core::{
 
 use crate::KakusuRuntime;
 use crate::clipboard;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, OcrEngineKind};
 use crate::desktop::{DesktopBridge, TRAY_SUCCESS_FRAMES};
 use crate::history::History;
 use crate::theme::Palette;
@@ -123,6 +123,7 @@ struct LoadedImage {
     detections: Vec<Detection>,
     matched_texts: HashMap<BBox, String>,
     history: History<Vec<Detection>>,
+    backend_name: Option<&'static str>,
     scan_ms: Option<u128>,
 }
 
@@ -497,6 +498,7 @@ impl KakusuWorkspace {
             detections: Vec::new(),
             matched_texts: HashMap::new(),
             history: History::default(),
+            backend_name: None,
             scan_ms: None,
         });
         self.image_bounds.set(None);
@@ -543,6 +545,7 @@ impl KakusuWorkspace {
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine.clone();
+        let engine_kind = self.config.ocr_engine;
         let preset = self.config.preset;
         let style = self.config.style;
         let regions = self.config.regions.clone();
@@ -557,6 +560,7 @@ impl KakusuWorkspace {
                 .spawn(async move {
                     let scan = engine.scan(
                         &original,
+                        engine_kind,
                         preset,
                         &regions,
                         &custom_rules,
@@ -592,6 +596,7 @@ impl KakusuWorkspace {
                             session.detections = scan.detections;
                             session.matched_texts = scan.matched_texts;
                             session.history.clear();
+                            session.backend_name = Some(scan.backend_name);
                             session.scan_ms = Some(scan.elapsed_ms);
                         }
                         if view.config.scan_animation && !cx.reduce_motion() {
@@ -1017,6 +1022,34 @@ impl KakusuWorkspace {
         self.config.detect_qr_codes = !self.config.detect_qr_codes;
         self.persist_config(cx);
         self.rerun_detectors_on_cached_ocr(true, window, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handle_set_ocr_engine(
+        &mut self,
+        engine_kind: OcrEngineKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.ocr_engine == engine_kind {
+            return;
+        }
+        self.config.ocr_engine = engine_kind;
+        self.persist_config(cx);
+        if engine_kind.prefers_apple_vision() {
+            self.engine.unload_if_idle(Duration::ZERO);
+        }
+        // Re-scan active screenshot immediately so users can compare Apple Vision vs ocrs live.
+        if let Some(original) = self.session.as_ref().map(|s| Arc::clone(&s.original)) {
+            self.scan_generation = self.scan_generation.wrapping_add(1);
+            let generation = self.scan_generation;
+            self.is_scanning = true;
+            self.show_scan_spinner = false;
+            self.start_tray_scan_animation(generation, window, cx);
+            self.spawn_scan_spinner(generation, window, cx);
+            self.spawn_background_scan(original, generation, false, window, cx);
+        }
+        cx.notify();
     }
 
     fn handle_toggle_region(
@@ -2981,9 +3014,10 @@ impl KakusuWorkspace {
         } else {
             format!("{enabled_count} hidden")
         };
-        match session.scan_ms {
-            Some(ms) => format!("{base} · {ms} ms"),
-            None => base,
+        match (session.scan_ms, session.backend_name) {
+            (Some(ms), Some(backend)) => format!("{base} · {ms} ms · {backend}"),
+            (Some(ms), None) => format!("{base} · {ms} ms"),
+            _ => base,
         }
     }
 
@@ -3199,6 +3233,100 @@ impl KakusuWorkspace {
                             .bg(pal.accent_text),
                     ),
             )
+    }
+
+    fn render_settings_ocr_engine(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        {
+            let using_vision = self.config.ocr_engine.prefers_apple_vision();
+            let options = [
+                (
+                    OcrEngineKind::AppleVision,
+                    "Apple Vision",
+                    "Neural Engine · best accuracy",
+                    using_vision,
+                ),
+                (
+                    OcrEngineKind::Ocrs,
+                    "Pure-Rust ocrs",
+                    "Embedded ONNX · portable",
+                    !using_vision,
+                ),
+            ];
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(pal.text_muted)
+                        .child("OFFLINE OCR ENGINE"),
+                )
+                .child(
+                    div().flex().items_center().gap_2().children(
+                        options.into_iter().enumerate().map(
+                            |(idx, (kind, title, desc, active))| {
+                                div()
+                                    .id(("ocr-engine-opt", idx))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.handle_set_ocr_engine(kind, window, cx);
+                                    }))
+                                    .flex_1()
+                                    .p_2()
+                                    .rounded(px(6.0))
+                                    .bg(if active {
+                                        pal.accent_fill
+                                    } else {
+                                        pal.bg_surface
+                                    })
+                                    .hover(|s| s.border_color(pal.border_strong))
+                                    .border_1()
+                                    .border_color(if active {
+                                        pal.accent_border
+                                    } else {
+                                        pal.border_subtle
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(if active {
+                                                pal.accent
+                                            } else {
+                                                pal.text_primary
+                                            })
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(pal.text_muted)
+                                            .child(desc),
+                                    )
+                            },
+                        ),
+                    ),
+                )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (self, cx);
+            div()
+                .p_2p5()
+                .rounded(px(6.0))
+                .bg(pal.bg_surface)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .text_size(px(11.5))
+                .text_color(pal.text_secondary)
+                .child("Offline OCR: Pure-Rust ocrs (embedded ONNX)")
+        }
     }
 
     fn render_settings_regions(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -3573,6 +3701,7 @@ impl KakusuWorkspace {
                     .overflow_hidden()
                     .child(Self::render_settings_header(pal, cx))
                     .child(self.render_settings_workflow(pal, cx))
+                    .child(self.render_settings_ocr_engine(pal, cx))
                     .child(self.render_settings_regions(pal, cx))
                     .child(self.render_settings_padding(pal, cx))
                     .child(self.render_settings_allowlist(pal, cx))

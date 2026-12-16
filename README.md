@@ -31,7 +31,7 @@ Take screenshot  →  Cmd/Ctrl+V into Kakusu  →  secrets auto-detected  →  E
 
 ## Why Kakusu?
 
-- **Provably offline**: Zero network crates in `Cargo.lock` (enforced by [`deny.toml`](deny.toml) in CI), pure-Rust [`ocrs`](https://github.com/robertknight/ocrs) + `rten` neural OCR models embedded inside the binary (SHA-256 pinned, zero runtime downloads), zero telemetry, zero temp files.
+- **Provably offline**: Zero network crates in `Cargo.lock` (enforced by [`deny.toml`](deny.toml) in CI), pure-Rust [`ocrs`](https://github.com/robertknight/ocrs) + `rten` neural OCR models embedded inside the binary (SHA-256 pinned, zero runtime downloads), plus native on-device **Apple Vision** (Apple Neural Engine) on macOS — zero telemetry, zero temp files.
 - **Provably irreversible**: Plain blur and fine pixelation can be inverted by deconvolution / Depix-style attacks. Kakusu **destroys** the original pixels by synthesizing replacements strictly from surrounding outside border pixels before applying visual styling, then outputs a freshly encoded metadata-free PNG.
 - **Instant & native**: Built in Rust 2024 with Zed's standalone GPU-accelerated [`gpui` 0.3](https://gpui.rs). Embeds both OCR models in a **23 MB** desktop app (**18 MB** CLI), warms OCR in **~10 ms**, and scans terminal screenshots in **~190 ms**.
 - **Built for real developer workflows**: Keyboard-first (`Cmd/Ctrl+V` → `Enter`), **Auto-Watch** tray mode (*"Screenshot like normal. Kakusu already cleaned it."*), draggable Before/After split slider (`B`), global screen capture (`⌘⇧6` / `Ctrl+Shift+6`), and **`kakusu check`** to lint repo screenshots in CI / pre-commit.
@@ -121,6 +121,9 @@ kakusu-app screenshot.png   # Open and scan a file directly
 ```sh
 # Redact a screenshot (default style: Blur, default preset: Balanced)
 kakusu in.png -o out.png
+
+# Use native macOS Apple Vision (Neural Engine) from the CLI
+kakusu in.png -o out.png --engine vision
 
 # Redact straight from clipboard back to clipboard (great for Raycast / shortcuts / aliases)
 kakusu --clipboard

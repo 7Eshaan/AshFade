@@ -14,6 +14,8 @@ use kakusu_core::{
 };
 use kakusu_ocr::OcrsBackend;
 
+use crate::config::OcrEngineKind;
+
 struct EngineSlot {
     backend: Option<Arc<OcrsBackend>>,
     last_used: Instant,
@@ -37,7 +39,31 @@ pub(crate) struct OcrEngineHandle {
 
 impl OcrEngineHandle {
     /// Initializes the embedded `ocrs` engine if not already warmed. Safe to call from any thread.
+    #[cfg(test)]
     pub(crate) fn warm(&self) {
+        let _ = self.acquire();
+    }
+
+    /// Warms whichever offline OCR backend is currently preferred off the UI thread so the
+    /// user's very first paste or region capture feels instant.
+    pub(crate) fn warm_for(&self, engine_kind: OcrEngineKind) {
+        #[cfg(target_os = "macos")]
+        if engine_kind.prefers_apple_vision() {
+            let start = Instant::now();
+            let blank = RgbImage::new(64, 32);
+            if let Ok(vision) = kakusu_ocr::AppleVisionBackend::new()
+                && vision.recognize(&blank).is_ok()
+            {
+                tracing::info!(
+                    elapsed_ms = start.elapsed().as_millis(),
+                    backend = "apple-vision",
+                    "warmed native Apple Vision OCR engine"
+                );
+            }
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = engine_kind;
         let _ = self.acquire();
     }
 
@@ -87,11 +113,12 @@ impl OcrEngineHandle {
         Ok(arc)
     }
 
-    /// Runs OCR and initial secret detection off the UI thread.
+    /// Runs OCR and initial secret detection off the UI thread using the preferred offline engine.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn scan(
         &self,
         image: &RgbImage,
+        engine_kind: OcrEngineKind,
         preset: Preset,
         regions: &[Region],
         custom_rules: &[CustomRule],
@@ -100,13 +127,7 @@ impl OcrEngineHandle {
         detect_qr: bool,
     ) -> Result<ScanResult> {
         let started = Instant::now();
-        let engine = self.acquire()?;
-        let ocr = engine
-            .recognize(image)
-            .map_err(|err| anyhow!("OCR failed: {err}"))?;
-        if let Ok(mut slot) = self.inner.lock() {
-            slot.last_used = Instant::now();
-        }
+        let (ocr, backend_name) = self.recognize_with_preference(image, engine_kind)?;
         let (mut detections, matched_texts) = run_detectors_on_ocr(
             &ocr,
             image.width(),
@@ -125,8 +146,42 @@ impl OcrEngineHandle {
             ocr,
             detections,
             matched_texts,
+            backend_name,
             elapsed_ms: started.elapsed().as_millis(),
         })
+    }
+
+    fn recognize_with_preference(
+        &self,
+        image: &RgbImage,
+        engine_kind: OcrEngineKind,
+    ) -> Result<(OcrOutput, &'static str)> {
+        #[cfg(target_os = "macos")]
+        if engine_kind.prefers_apple_vision() {
+            match kakusu_ocr::AppleVisionBackend::new().and_then(|v| v.recognize(image)) {
+                Ok(ocr) => return Ok((ocr, "Apple Vision")),
+                Err(err) => {
+                    if engine_kind == OcrEngineKind::AppleVision {
+                        return Err(anyhow!("Apple Vision OCR failed: {err}"));
+                    }
+                    tracing::warn!(
+                        ?err,
+                        "Apple Vision OCR failed; falling back to pure-Rust ocrs"
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = engine_kind;
+
+        let engine = self.acquire()?;
+        let ocr = engine
+            .recognize(image)
+            .map_err(|err| anyhow!("OCR failed: {err}"))?;
+        if let Ok(mut slot) = self.inner.lock() {
+            slot.last_used = Instant::now();
+        }
+        Ok((ocr, "ocrs"))
     }
 }
 
@@ -137,6 +192,8 @@ pub(crate) struct ScanResult {
     /// In-memory-only map from detection bounding box to its matched OCR text,
     /// used exclusively for one-click right-click allowlisting (never logged or serialized).
     pub(crate) matched_texts: HashMap<BBox, String>,
+    /// Human-readable label of the offline OCR backend that produced this scan.
+    pub(crate) backend_name: &'static str,
     pub(crate) elapsed_ms: u128,
 }
 
