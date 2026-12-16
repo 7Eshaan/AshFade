@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::detect::{Detection, SecretKind};
-use crate::font::{GLYPH_H, draw_text, measure_text_width};
+use crate::font::{draw_label_text_aa, measure_label_width};
 use crate::ocr::BBox;
 
 /// Visual style used to render an irreversible redaction region.
@@ -63,7 +63,7 @@ pub fn redact_in_place(image: &mut RgbImage, detections: &[Detection], style: Re
             RedactionStyle::Blur => apply_irreversible_blur(&source, image, rect),
             RedactionStyle::Pixelate => apply_irreversible_pixelate(&source, image, rect),
             RedactionStyle::Solid => apply_solid(&source, image, rect),
-            RedactionStyle::Label => apply_label(image, rect, detection.kind),
+            RedactionStyle::Label => apply_label(&source, image, rect, detection.kind),
         }
     }
 }
@@ -212,18 +212,40 @@ fn apply_irreversible_blur(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
         box_blur_vertical(&scratch, &mut buf, w, h, radius);
     }
 
-    // 3. Write synthesized pixels back into destination image.
+    // 3. Composite frosted pill with anti-aliased rounded corners against border-only background.
+    // Zero interior pixels are ever read — corners seamlessly blend into `bilinear_border_color`.
+    let cx = (w as f32) * 0.5;
+    let cy = (h as f32) * 0.5;
+    let half_w = (cx - 0.5).max(0.5);
+    let half_h = (cy - 0.5).max(0.5);
+    let corner_r = (half_w.min(half_h) * 0.45).clamp(1.5, 6.0);
+    let rim_shift: f32 = if luma < 128.0 { 16.0 } else { -16.0 };
+
     for ly in 0..h {
+        let ny = ly as f32 / hf;
+        let fy = ly as f32 + 0.5;
         for lx in 0..w {
-            let p = buf[ly * w + lx];
+            let nx = lx as f32 / wf;
+            let fx = lx as f32 + 0.5;
+            let sdf = sd_rounded_box(fx, fy, cx, cy, half_w, half_h, corner_r);
+            let pill_cov = (0.6 - sdf).clamp(0.0, 1.0);
+            let rim_cov = (1.15 - sdf.abs()).clamp(0.0, 1.0) * pill_cov * 0.45;
+
+            let bg = bilinear_border_color(&palette, nx, ny);
+            let pix = buf[ly * w + lx];
+            let red = (bg[0] + (pix[0] - bg[0]) * pill_cov + rim_shift * rim_cov)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let green = (bg[1] + (pix[1] - bg[1]) * pill_cov + rim_shift * rim_cov)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let blue = (bg[2] + (pix[2] - bg[2]) * pill_cov + rim_shift * rim_cov)
+                .round()
+                .clamp(0.0, 255.0) as u8;
             dst.put_pixel(
                 rect.x + lx as u32,
                 rect.y + ly as u32,
-                Rgb([
-                    p[0].round().clamp(0.0, 255.0) as u8,
-                    p[1].round().clamp(0.0, 255.0) as u8,
-                    p[2].round().clamp(0.0, 255.0) as u8,
-                ]),
+                Rgb([red, green, blue]),
             );
         }
     }
@@ -324,48 +346,57 @@ impl XorMix for u32 {
     }
 }
 
-/// Renders an opaque adaptive-contrast solid bar.
+/// Renders an opaque adaptive-contrast rounded bar with subtle editorial sheen.
 fn apply_solid(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
     let palette = sample_border_palette(src, rect);
     let luma = 0.299 * palette.mean[0] + 0.587 * palette.mean[1] + 0.114 * palette.mean[2];
     let fill = if luma < 128.0 {
-        Rgb([30, 35, 45])
+        Rgb([30, 31, 29])
     } else {
-        Rgb([20, 23, 28])
+        Rgb([22, 22, 20])
     };
     let border = if luma < 128.0 {
-        Rgb([54, 62, 78])
+        Rgb([68, 68, 62])
     } else {
-        Rgb([38, 43, 52])
+        Rgb([46, 46, 42])
     };
 
-    fill_pill(dst, rect, fill, border);
+    fill_rounded_pill(dst, rect, &palette, fill, border);
 }
 
-/// Renders a color-coded pill chip with centered category label (`API KEY`, `EMAIL`, etc.).
-fn apply_label(dst: &mut RgbImage, rect: BBox, kind: SecretKind) {
+/// Renders an editorial color-coded rounded pill chip with anti-aliased vector typography
+/// (`API KEY`, `SECRET`, `EMAIL`, `QR CODE`, etc.). Zero interior pixels are ever read.
+fn apply_label(src: &RgbImage, dst: &mut RgbImage, rect: BBox, kind: SecretKind) {
+    let palette = sample_border_palette(src, rect);
     let (fill, border, text_color) = label_colors(kind);
-    fill_pill(dst, rect, fill, border);
+    fill_rounded_pill(dst, rect, &palette, fill, border);
 
     let label = kind.chip_label();
-    // Pick largest integer bitmap font scale that fits comfortably inside the chip.
-    let mut scale = (rect.height / (GLYPH_H + 4)).clamp(1, 3);
-    while scale > 1 && measure_text_width(label, scale) + 8 > rect.width {
-        scale -= 1;
+    let max_h = (rect.height as f32 * 0.50).clamp(6.0, 26.0);
+    let max_w = (rect.width as f32 - 10.0).max(0.0);
+    if max_w < 8.0 || rect.height < 10 {
+        return;
     }
 
-    let text_w = measure_text_width(label, scale);
-    let text_h = GLYPH_H * scale;
-    if text_w + 4 <= rect.width && text_h + 2 <= rect.height {
-        let tx = rect.x + (rect.width - text_w) / 2;
-        let ty = rect.y + (rect.height - text_h) / 2;
-        draw_text(
+    let raw_w = measure_label_width(label, max_h);
+    let glyph_h = if raw_w > max_w && raw_w > 0.0 {
+        (max_h * (max_w / raw_w)).max(5.5)
+    } else {
+        max_h
+    };
+    let text_w = measure_label_width(label, glyph_h);
+    if text_w + 6.0 <= rect.width as f32 && glyph_h + 4.0 <= rect.height as f32 {
+        let tx = rect.x as f32 + (rect.width as f32 - text_w) * 0.5;
+        let ty = rect.y as f32 + (rect.height as f32 - glyph_h) * 0.5;
+        draw_label_text_aa(
             dst,
             label,
             (tx, ty),
-            scale,
+            glyph_h,
             text_color,
             (
+                rect.x.saturating_add(2),
+                rect.y.saturating_add(1),
                 rect.right().saturating_sub(2),
                 rect.bottom().saturating_sub(1),
             ),
@@ -373,16 +404,64 @@ fn apply_label(dst: &mut RgbImage, rect: BBox, kind: SecretKind) {
     }
 }
 
-fn fill_pill(dst: &mut RgbImage, rect: BBox, fill: Rgb<u8>, border: Rgb<u8>) {
-    let x0 = rect.x;
-    let y0 = rect.y;
-    let x1 = rect.right();
-    let y1 = rect.bottom();
+/// Signed distance to a centered rounded rectangle.
+fn sd_rounded_box(
+    px: f32,
+    py: f32,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    radius: f32,
+) -> f32 {
+    let qx = (px - cx).abs() - (half_w - radius);
+    let qy = (py - cy).abs() - (half_h - radius);
+    let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    out + inside - radius
+}
 
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let is_border = x == x0 || x + 1 == x1 || y == y0 || y + 1 == y1;
-            dst.put_pixel(x, y, if is_border { border } else { fill });
+/// Renders an anti-aliased rounded pill with a crisp 1px border and subtle top sheen,
+/// blending exterior corner pixels strictly against `bilinear_border_color(&palette, u, v)`.
+fn fill_rounded_pill(
+    dst: &mut RgbImage,
+    rect: BBox,
+    palette: &BorderPalette,
+    fill: Rgb<u8>,
+    border: Rgb<u8>,
+) {
+    let width = rect.width;
+    let height = rect.height;
+    let wf = width.saturating_sub(1).max(1) as f32;
+    let hf = height.saturating_sub(1).max(1) as f32;
+    let cx = width as f32 * 0.5;
+    let cy = height as f32 * 0.5;
+    let half_w = (cx - 0.5).max(0.5);
+    let half_h = (cy - 0.5).max(0.5);
+    let radius = (half_w.min(half_h) * 0.52).clamp(2.0, 7.0);
+
+    for ly in 0..height {
+        let ny = ly as f32 / hf;
+        let fy = ly as f32 + 0.5;
+        // Subtle vertical architectural sheen (+7 at top edge fading to 0 at bottom)
+        let sheen = (1.0 - ny) * 7.0;
+        for lx in 0..width {
+            let nx = lx as f32 / wf;
+            let fx = lx as f32 + 0.5;
+            let sdf = sd_rounded_box(fx, fy, cx, cy, half_w, half_h, radius);
+            let outer_cov = (0.65 - sdf).clamp(0.0, 1.0);
+            let inner_cov = (0.65 - (sdf + 1.15)).clamp(0.0, 1.0);
+
+            let bg = bilinear_border_color(palette, nx, ny);
+            let mut rgb = [0u8; 3];
+            for ch in 0..3 {
+                let fill_c = (f32::from(fill.0[ch]) + sheen).min(255.0);
+                let border_c = f32::from(border.0[ch]);
+                let pill_c = border_c + (fill_c - border_c) * inner_cov;
+                let final_c = bg[ch] + (pill_c - bg[ch]) * outer_cov;
+                rgb[ch] = final_c.round().clamp(0.0, 255.0) as u8;
+            }
+            dst.put_pixel(rect.x + lx, rect.y + ly, Rgb(rgb));
         }
     }
 }

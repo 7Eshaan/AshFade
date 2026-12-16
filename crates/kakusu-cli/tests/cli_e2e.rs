@@ -114,3 +114,40 @@ fn cli_check_fails_on_leaked_screenshot_and_passes_after_redaction() {
         String::from_utf8_lossy(&clean.stderr)
     );
 }
+
+#[test]
+fn cli_batch_directory_redaction_produces_clean_pngs() {
+    let base = std::env::temp_dir().join(format!("kakusu_batch_e2e_{}", std::process::id()));
+    let in_dir = base.join("in").join("nested");
+    let out_dir = base.join("out");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&in_dir).expect("create batch input dir");
+    fs::copy(fixture_path(), in_dir.join("shot.png")).expect("copy fixture");
+
+    let redact = Command::new(kakusu_bin())
+        .arg(base.join("in"))
+        .arg("-o")
+        .arg(&out_dir)
+        .args(["--style", "label"])
+        .output()
+        .expect("run kakusu batch directory");
+    assert!(
+        redact.status.success(),
+        "batch redact failed: {}",
+        String::from_utf8_lossy(&redact.stderr)
+    );
+    assert!(out_dir.join("nested").join("shot.png").is_file());
+
+    let check = Command::new(kakusu_bin())
+        .arg("check")
+        .arg(&out_dir)
+        .output()
+        .expect("run kakusu check on batch output");
+    let _ = fs::remove_dir_all(&base);
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "expected batch redacted directory to pass check: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}

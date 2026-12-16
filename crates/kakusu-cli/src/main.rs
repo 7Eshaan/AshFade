@@ -1,19 +1,22 @@
-//! Command-line interface for **Kakusu** (隠す).
+//! Command-line interface for **Kakusu**.
 //!
 //! Supports:
-//! - File redaction: `kakusu in.png -o out.png`
+//! - Single-file redaction: `kakusu in.png -o out.png`
+//! - Batch directory redaction: `kakusu docs/ -o clean-docs/`
+//! - Direct clipboard redaction: `kakusu --clipboard`
 //! - JSON detection reports: `kakusu --json in.png`
 //! - Unix pipes: `kakusu - -o -`
 //! - CI / pre-commit linting: `kakusu check docs/` (exits non-zero if secrets are found)
 //! - Project-local `.kakusu.toml` custom rules & allowlists
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use image::RgbImage;
 use kakusu_core::{
@@ -36,12 +39,17 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// Input image path (PNG/JPEG/WebP), or `-` to read image bytes from stdin.
+    /// Input image path (PNG/JPEG/WebP), directory (for batch redaction), or `-` for stdin.
     input: Option<PathBuf>,
 
-    /// Output PNG path (metadata stripped), or `-` to write PNG bytes to stdout.
+    /// Output PNG path, output directory (for batch input), or `-` to write PNG bytes to stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Read the input screenshot from the system clipboard (and write the clean result back to
+    /// the clipboard unless `-o` or `--json` is given).
+    #[arg(long)]
+    clipboard: bool,
 
     /// Output a JSON detection report to stdout instead of writing a redacted image.
     #[arg(long)]
@@ -96,6 +104,10 @@ struct CommonOpts {
     #[arg(long)]
     padding: Option<u32>,
 
+    /// Disable QR code detection (enabled by default).
+    #[arg(long)]
+    no_qr: bool,
+
     /// Path to a TOML profile/rules file (auto-loads `.kakusu.toml` if present).
     #[arg(long)]
     config: Option<PathBuf>,
@@ -108,6 +120,7 @@ struct ProjectConfig {
     preset: Option<Preset>,
     style: Option<RedactionStyle>,
     padding_px: Option<u32>,
+    detect_qr_codes: Option<bool>,
     regions: Vec<Region>,
     allowlist: Option<Allowlist>,
     custom_rules: Vec<CustomRule>,
@@ -248,7 +261,7 @@ fn build_pipeline_settings(
         padding_px,
         regions,
         allowlist,
-        detect_qr_codes: true,
+        detect_qr_codes: !common.no_qr && project.detect_qr_codes.unwrap_or(true),
     };
     Ok((config, project.custom_rules))
 }
@@ -277,9 +290,60 @@ fn write_output_png(path: &Path, png_bytes: &[u8]) -> Result<()> {
             .context("writing redacted PNG to stdout")?;
         stdout.flush().context("flushing stdout")?;
     } else {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating output directory {}", parent.display()))?;
+        }
         fs::write(path, png_bytes)
             .with_context(|| format!("writing redacted PNG to {}", path.display()))?;
     }
+    Ok(())
+}
+
+fn read_clipboard_image() -> Result<RgbImage> {
+    let mut clipboard = arboard::Clipboard::new().context("opening system clipboard")?;
+    let img_data = clipboard
+        .get_image()
+        .map_err(|err| anyhow!("no image found on clipboard ({err})"))?;
+
+    let width = u32::try_from(img_data.width).context("clipboard image width overflow")?;
+    let height = u32::try_from(img_data.height).context("clipboard image height overflow")?;
+    let rgba = img_data.bytes.into_owned();
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .context("clipboard image dimensions overflow")?;
+    if rgba.len() < expected {
+        bail!(
+            "clipboard image buffer truncated ({} < {expected})",
+            rgba.len()
+        );
+    }
+
+    let mut rgb_bytes = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for px in rgba[..expected].as_chunks::<4>().0 {
+        rgb_bytes.extend_from_slice(&px[..3]);
+    }
+    RgbImage::from_raw(width, height, rgb_bytes)
+        .ok_or_else(|| anyhow!("invalid RGB buffer from clipboard"))
+}
+
+fn write_clipboard_image(rgb: &RgbImage) -> Result<()> {
+    let (width, height) = rgb.dimensions();
+    let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for px in rgb.pixels() {
+        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+    }
+    let mut clipboard = arboard::Clipboard::new().context("opening system clipboard")?;
+    clipboard
+        .set_image(arboard::ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: Cow::Owned(rgba),
+        })
+        .context("writing clean redacted image to clipboard")?;
     Ok(())
 }
 
@@ -405,11 +469,20 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
 }
 
 fn run_redact(cli: &Cli) -> Result<ExitCode> {
+    if cli.clipboard {
+        return run_redact_clipboard(cli);
+    }
+
     let Some(input) = cli.input.as_deref() else {
         bail!(
-            "specify an input image path (or use `kakusu check <paths...>`); run `kakusu --help`"
+            "specify an input image/directory, `--clipboard`, or `kakusu check <paths...>`; run `kakusu --help`"
         );
     };
+
+    if input.is_dir() {
+        return run_redact_directory(input, cli);
+    }
+
     if !cli.json && cli.output.is_none() {
         bail!("specify either `-o <out.png>` (or `-o -` for stdout) or `--json`");
     }
@@ -451,6 +524,96 @@ fn run_redact(cli: &Cli) -> Result<ExitCode> {
         );
     }
 
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_redact_clipboard(cli: &Cli) -> Result<ExitCode> {
+    let image = read_clipboard_image()?;
+    let (width, height) = image.dimensions();
+    let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
+
+    let started = Instant::now();
+    let backend = OcrsBackend::from_embedded().context("initializing embedded OCR engine")?;
+    let backend_name = backend.name();
+    let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
+    let pipeline = Pipeline::new(backend, detectors);
+
+    if cli.json {
+        let (_ocr, detections) = pipeline.detect(&image, &config)?;
+        let report = JsonReport {
+            backend: backend_name,
+            width,
+            height,
+            elapsed_ms: started.elapsed().as_millis(),
+            detections: &detections,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let output = pipeline.run(&image, &config)?;
+    if let Some(out_path) = cli.output.as_deref() {
+        let png_bytes = encode_clean_png(&output.redacted)?;
+        write_output_png(out_path, &png_bytes)?;
+        if out_path != Path::new("-") {
+            eprintln!(
+                "kakusu: redacted {} item(s) from clipboard in {} ms -> {}",
+                output.detections.len(),
+                started.elapsed().as_millis(),
+                out_path.display()
+            );
+        }
+    } else {
+        write_clipboard_image(&output.redacted)?;
+        eprintln!(
+            "kakusu: redacted {} item(s) in {} ms -> clipboard",
+            output.detections.len(),
+            started.elapsed().as_millis()
+        );
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
+    if cli.json {
+        bail!("for directory inspection in JSON, use `kakusu check --json <dir>`");
+    }
+    let Some(out_dir) = cli.output.as_deref() else {
+        bail!("batch directory redaction requires `-o <output-dir>`");
+    };
+    if out_dir == Path::new("-") {
+        bail!("cannot write batch directory redaction to stdout (`-o -`)");
+    }
+
+    let files = collect_image_files(&[input_dir.to_path_buf()])?;
+    let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
+
+    let started = Instant::now();
+    let backend = OcrsBackend::from_embedded().context("initializing embedded OCR engine")?;
+    let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
+    let pipeline = Pipeline::new(backend, detectors);
+
+    let mut total_redacted = 0usize;
+    for path in &files {
+        let rel = path.strip_prefix(input_dir).unwrap_or(path);
+        let mut dest = out_dir.join(rel);
+        dest.set_extension("png");
+
+        let image = load_image(path)?;
+        let output = pipeline.run(&image, &config)?;
+        let png_bytes = encode_clean_png(&output.redacted)?;
+        write_output_png(&dest, &png_bytes)?;
+        total_redacted += output.detections.len();
+    }
+
+    eprintln!(
+        "kakusu: redacted {} image(s) ({} secret(s) hidden) in {} ms -> {}",
+        files.len(),
+        total_redacted,
+        started.elapsed().as_millis(),
+        out_dir.display()
+    );
     Ok(ExitCode::SUCCESS)
 }
 

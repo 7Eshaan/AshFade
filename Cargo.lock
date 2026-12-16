@@ -3240,6 +3240,7 @@ name = "kakusu-cli"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "arboard",
  "clap",
  "image",
  "kakusu-core",

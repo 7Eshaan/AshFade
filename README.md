@@ -121,6 +121,13 @@ kakusu-app screenshot.png   # Open and scan a file directly
 # Redact a screenshot (default style: Blur, default preset: Balanced)
 kakusu in.png -o out.png
 
+# Redact straight from clipboard back to clipboard (great for Raycast / shortcuts / aliases)
+kakusu --clipboard
+kakusu --clipboard --style label
+
+# Batch-redact an entire directory of screenshots recursively
+kakusu docs/ -o docs-clean/ --style blur
+
 # Use Label chips for docs/tutorials, or Paranoid preset (includes entropy fallback)
 kakusu in.png -o out.png --style label --preset paranoid --region india --region us
 
@@ -138,6 +145,16 @@ Prevent accidental secret leaks in `docs/`, READMEs, and PRs — exits with code
 ```sh
 kakusu check docs/ assets/
 kakusu check --json docs/
+```
+
+Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml)):
+
+```yaml
+repos:
+  - repo: https://github.com/7Eshaan/Kakusu
+    rev: v0.2.1
+    hooks:
+      - id: kakusu-check
 ```
 
 ### Custom Rules & Per-Project Profiles (`.kakusu.toml`)
@@ -218,13 +235,13 @@ Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--r
 
 | Operation | Median Time |
 |---|---:|
-| Layered detection (`Balanced`, 10-line `.env` + PII + 3 regional packs) | **10.2 µs** |
-| Layered detection (`Paranoid`, incl. Shannon entropy fallback) | **11.2 µs** |
-| Irreversible `Blur` synthesis + 2-pass blur (1080p, 5 boxes) | **1.24 ms** |
+| Layered detection (`Balanced`, 10-line `.env` + 34 known formats + PII + 3 regional packs) | **13.5 µs** |
+| Layered detection (`Paranoid`, incl. Shannon entropy fallback) | **14.5 µs** |
+| Irreversible `Blur` rounded glass pills + 2-pass blur (1080p, 5 boxes) | **1.44 ms** |
 | Irreversible `Pixelate` (1080p, 5 boxes) | **110 µs** |
-| Irreversible `Solid` bar (1080p, 5 boxes) | **97.7 µs** |
-| Irreversible `Label` chips (1080p, 5 boxes) | **96.4 µs** |
-| Clean metadata-free PNG encode (1080p) | **924 µs** |
+| Irreversible `Solid` rounded pill bars (1080p, 5 boxes) | **270 µs** |
+| Irreversible `Label` rounded chips + AA vector typography (1080p, 5 boxes) | **370 µs** |
+| Clean metadata-free PNG encode (1080p) | **845 µs** |
 
 ### End-to-End & Footprint
 
@@ -236,7 +253,7 @@ Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--r
 | Release binary — `kakusu-app` GPUI desktop app (models embedded) | **23 MB** | < 30 MB |
 | Open network sockets (`lsof`) | **0** | **0** |
 
-> **Honest note on RAM:** Release `kakusu-app` measured ~120 MB RSS on macOS with Metal shaders + both neural OCR models kept resident in RAM for instant scanning.
+> **Honest note on RAM:** Release `kakusu-app` uses ~120 MB RSS on macOS while active with Metal shaders + both neural OCR models warm; when closed to the menu bar tray, resident OCR models are automatically unloaded after 60 s of inactivity (reloading in ~10 ms on the next paste, capture, or Auto-Watch hit).
 
 ---
 
