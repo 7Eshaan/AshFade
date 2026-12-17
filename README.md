@@ -1,31 +1,41 @@
 <div align="center">
 
+<img src="assets/icon.png" width="84" height="84" alt="Kakusu" />
+
 # Kakusu
 
-**100% offline desktop & CLI tool that automatically finds and irreversibly redacts secrets in screenshots — and puts the clean image back on your clipboard.**
+**100% offline screenshot secret redactor — auto-detects keys, tokens, PII, and QR codes, destroys their pixels irreversibly, and copies the clean PNG back to your clipboard.**
 
 [![CI](https://github.com/7Eshaan/Kakusu/actions/workflows/ci.yml/badge.svg)](https://github.com/7Eshaan/Kakusu/actions/workflows/ci.yml)
 [![Release](https://github.com/7Eshaan/Kakusu/actions/workflows/release.yml/badge.svg)](https://github.com/7Eshaan/Kakusu/releases)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Offline: 0 network crates](https://img.shields.io/badge/network%20code-0%20crates%20(enforced%20in%20CI)-10b981.svg)](#privacy-model-verify-its-offline)
-[![Binary size](https://img.shields.io/badge/binary%20(models%20embedded)-18%20MB%20CLI%20%7C%2023%20MB%20app-0ea5e9.svg)](#benchmarks)
+[![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3b82f6.svg)](#license)
+[![Offline](https://img.shields.io/badge/network%20crates-0%20(CI%20enforced)-10b981.svg)](#privacy-model-verify-its-offline)
+[![Size](https://img.shields.io/badge/models%20embedded-18%20MB%20CLI%20%7C%2024%20MB%20App-0ea5e9.svg)](#benchmarks)
+
+<br />
+
+<kbd>⌘V</kbd> Paste or <kbd>⌘⇧6</kbd> Capture &nbsp;→&nbsp; **Auto-detect locally (~125 ms)** &nbsp;→&nbsp; <kbd>1</kbd>–<kbd>4</kbd> Style / <kbd>B</kbd> Split &nbsp;→&nbsp; <kbd>⏎</kbd> Copy clean PNG
+
+<br />
+
+<img src="assets/demo/demo.gif" alt="Kakusu scanning a leaked .env terminal offline, switching between Blur, Pixelate, Solid, and Label styles, dragging the Before/After split slider, and copying the clean PNG" width="100%" />
 
 </div>
 
-```text
-Take screenshot  →  Cmd/Ctrl+V into Kakusu  →  secrets auto-detected  →  Enter  →  clean PNG on clipboard  →  paste into X / Discord / Slack
-```
+---
 
-<p align="center">
-  <img src="assets/demo/hero_before_after.png" alt="Kakusu before and after redacting a leaked .env terminal screenshot offline" width="100%" />
-</p>
+## Real-World Examples
 
-<details>
-<summary><strong>See Label redaction style (for tutorials, docs, and blog posts)</strong></summary>
-<p align="center">
-  <img src="assets/demo/after_label.png" alt="Kakusu Label style replacing secrets with color-coded API KEY, SECRET, EMAIL, and IP chips" width="760" />
-</p>
-</details>
+Every output below was produced directly by the offline `kakusu` v0.3.0 binary (using clearly fake test credentials).
+
+### 1. Terminal & `.env` Secrets (Values Hidden, Keys & `127.0.0.1` Preserved)
+<img src="assets/demo/hero_before_after.png" alt="Terminal .env before and after irreversible Blur redaction in 128 ms" width="100%" />
+
+### 2. Browser URL Query Secrets & DevTools Headers (`?api_key=`, Bearer JWT, `X-API-Key`)
+<img src="assets/demo/showcase_devtools.png" alt="Browser URL bar and DevTools headers redacted offline in 126 ms" width="100%" />
+
+### 3. 2FA Setup QR Codes + Backup Keys (Both Pixels & Text Destroyed — Label Style)
+<img src="assets/demo/showcase_qr.png" alt="2FA TOTP QR code and setup key redacted with vector Label chips in 120 ms" width="100%" />
 
 ---
 
@@ -33,8 +43,8 @@ Take screenshot  →  Cmd/Ctrl+V into Kakusu  →  secrets auto-detected  →  E
 
 - **Provably offline**: Zero network crates in `Cargo.lock` (enforced by [`deny.toml`](deny.toml) in CI), pure-Rust [`ocrs`](https://github.com/robertknight/ocrs) + `rten` neural OCR models embedded inside the binary (SHA-256 pinned, zero runtime downloads), plus native on-device **Apple Vision** (Apple Neural Engine) on macOS — zero telemetry, zero temp files.
 - **Provably irreversible**: Plain blur and fine pixelation can be inverted by deconvolution / Depix-style attacks. Kakusu **destroys** the original pixels by synthesizing replacements strictly from surrounding outside border pixels before applying visual styling, then outputs a freshly encoded metadata-free PNG.
-- **Instant & native**: Built in Rust 2024 with Zed's standalone GPU-accelerated [`gpui` 0.3](https://gpui.rs). Embeds both OCR models in a **23 MB** desktop app (**18 MB** CLI), warms OCR in **~10 ms**, and scans terminal screenshots in **~190 ms**.
-- **Built for real developer workflows**: Keyboard-first (`Cmd/Ctrl+V` → `Enter`), **Auto-Watch** tray mode (*"Screenshot like normal. Kakusu already cleaned it."*), draggable Before/After split slider (`B`), global screen capture (`⌘⇧6` / `Ctrl+Shift+6`), and **`kakusu check`** to lint repo screenshots in CI / pre-commit.
+- **Instant & native**: Built in Rust 2024 with Zed's standalone GPU-accelerated [`gpui` 0.3](https://gpui.rs). Embeds both OCR models in a **24 MB** desktop app (**18 MB** CLI), warms OCR in **~10 ms**, and scans screenshots in **~125 ms** (Apple Vision) / **~190 ms** (`ocrs`).
+- **Built for real developer workflows**: Keyboard-first (`Cmd/Ctrl+V` → `Enter` / `Shift+Enter` Copy & Hide), **Auto-Watch** tray mode (*"Screenshot like normal. Kakusu already cleaned it."*), multi-monitor crosshair capture (`⌘⇧6` / `Ctrl+Shift+6`), draggable Before/After split slider (`B`), Quiet-at-Rest Hover-Spotlight overlays (`H` to toggle), 1-click **Try sample**, and **`kakusu check`** to lint repo screenshots in CI / pre-commit.
 
 ---
 
@@ -50,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 
 - On macOS, installs the `kakusu` CLI to `~/.local/bin` and **`Kakusu.app`** (with custom icon) into `/Applications/Kakusu.app`.
 - On Linux, installs `kakusu` and `kakusu-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.2.1` to pin a specific tag.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.3.0` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
@@ -115,7 +125,7 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, Regional PII packs, padding, Allowlist) |
 | `Esc` | Close settings / clear screenshot from memory (press again to hide window to menu bar / Dock; `⌘Q` / `Ctrl+Q` quits) |
 
-**Auto-Watch mode (opt-in):** Click **`Auto-Watch: Off`** in the header (or the system tray menu). Whenever you take a screenshot to your clipboard, Kakusu automatically scans it in the background, replaces the clipboard with the clean redacted PNG if secrets are found, and flashes an emerald **✓** badge in the system tray.
+**Auto-Watch mode (opt-in):** Toggle **`Auto-Watch`** in the header (or the system tray menu). Whenever you take a screenshot to your clipboard, Kakusu automatically scans it in the background, replaces the clipboard with the clean redacted PNG if secrets are found, and draws a jade **✓** seal in the system tray.
 
 ### CLI (`kakusu`)
 
@@ -157,7 +167,7 @@ Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-c
 ```yaml
 repos:
   - repo: https://github.com/7Eshaan/Kakusu
-    rev: v0.2.1
+    rev: v0.3.0
     hooks:
       - id: kakusu-check
 ```
@@ -253,9 +263,10 @@ Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--r
 | Metric | Measured | Budget |
 |---|---:|---:|
 | Embedded OCR engine warm-up (background thread) | **10 ms** | < 150 ms |
-| Cold-start CLI OCR + detect + locate (`900×340` dark terminal) | **192 ms** | < 500 ms |
+| Warm Apple Vision OCR + detect + redact (`980×440` terminal, macOS ANE) | **~125 ms** | < 500 ms |
+| Cold-start `ocrs` CLI OCR + detect + locate (`900×340` dark terminal) | **192 ms** | < 500 ms |
 | Release binary — `kakusu` CLI (both ONNX models embedded) | **18 MB** | < 30 MB |
-| Release binary — `kakusu-app` GPUI desktop app (models embedded) | **23 MB** | < 30 MB |
+| Release binary — `kakusu-app` GPUI desktop app (models embedded) | **24 MB** | < 30 MB |
 | Open network sockets (`lsof`) | **0** | **0** |
 
 > **Honest note on RAM:** Release `kakusu-app` uses ~120 MB RSS on macOS while active with Metal shaders + both neural OCR models warm; when closed to the menu bar tray, resident OCR models are automatically unloaded after 60 s of inactivity (reloading in ~10 ms on the next paste, capture, or Auto-Watch hit).
