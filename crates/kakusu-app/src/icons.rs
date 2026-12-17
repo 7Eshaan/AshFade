@@ -29,8 +29,8 @@ pub(crate) mod paths {
     pub(crate) const PLUS: &str = "icons/plus.svg";
     pub(crate) const MINUS: &str = "icons/minus.svg";
     pub(crate) const SPLIT: &str = "icons/split.svg";
-    pub(crate) const LOGO_K_BASE: &str = "icons/logo-k-base.svg";
-    pub(crate) const LOGO_K_SLASH: &str = "icons/logo-k-slash.svg";
+    pub(crate) const LOGO_FRAME: &str = "icons/logo-frame.svg";
+    pub(crate) const LOGO_SEAL: &str = "icons/logo-seal.svg";
 }
 
 /// Zero-I/O embedded [`AssetSource`] serving Kakusu's vector iconography and brand mark.
@@ -57,8 +57,8 @@ impl AssetSource for KakusuAssets {
             paths::PLUS => Some(SVG_PLUS),
             paths::MINUS => Some(SVG_MINUS),
             paths::SPLIT => Some(SVG_SPLIT),
-            paths::LOGO_K_BASE => Some(SVG_LOGO_K_BASE),
-            paths::LOGO_K_SLASH => Some(SVG_LOGO_K_SLASH),
+            paths::LOGO_FRAME => Some(SVG_LOGO_FRAME),
+            paths::LOGO_SEAL => Some(SVG_LOGO_SEAL),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -85,8 +85,8 @@ impl AssetSource for KakusuAssets {
                 paths::PLUS.into(),
                 paths::MINUS.into(),
                 paths::SPLIT.into(),
-                paths::LOGO_K_BASE.into(),
-                paths::LOGO_K_SLASH.into(),
+                paths::LOGO_FRAME.into(),
+                paths::LOGO_SEAL.into(),
             ])
         } else {
             Ok(Vec::new())
@@ -145,11 +145,11 @@ const SVG_MINUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 
 const SVG_SPLIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 7-5 5 5 5"/><path d="m15 7 5 5-5 5"/></svg>"##;
 
-/// Kakusu "Veiled K" mark — Layer 1 (ivory pillar + lower-right architectural leg).
-const SVG_LOGO_K_BASE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="5.4" y="4.6" width="3.3" height="14.8" rx="1.2" fill="#000000"/><line x1="14.2" y1="14.3" x2="17.8" y2="17.9" stroke="#000000" stroke-width="3.3" stroke-linecap="round"/></svg>"##;
+/// Kakusu "Viewfinder Seal" mark — Layer 1 (four precision ivory viewfinder corner brackets).
+const SVG_LOGO_FRAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M4.1 8.5V5.7A1.6 1.6 0 0 1 5.7 4.1h2.8"/><path d="M15.5 4.1h2.8a1.6 1.6 0 0 1 1.6 1.6v2.8"/><path d="M4.1 15.5v2.8a1.6 1.6 0 0 0 1.6 1.6h2.8"/><path d="M15.5 19.9h2.8a1.6 1.6 0 0 0 1.6-1.6v-2.8"/></svg>"##;
 
-/// Kakusu "Veiled K" mark — Layer 2 (Hanko Vermilion diagonal privacy shutter slash).
-const SVG_LOGO_K_SLASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><line x1="17.8" y1="6.1" x2="11.3" y2="12.6" stroke="#000000" stroke-width="3.3" stroke-linecap="round"/></svg>"##;
+/// Kakusu "Viewfinder Seal" mark — Layer 2 (Hanko Vermilion centered redaction bar).
+const SVG_LOGO_SEAL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="5.8" y="9.85" width="12.4" height="4.3" rx="1.45" fill="#000000"/></svg>"##;
 
 #[cfg(test)]
 mod tests {

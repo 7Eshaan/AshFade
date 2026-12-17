@@ -25,19 +25,12 @@ pub(crate) enum OcrEngineKind {
     AppleVision,
 }
 
+#[cfg(target_os = "macos")]
 impl OcrEngineKind {
     /// Returns `true` if this setting should use macOS Apple Vision on the current platform.
     pub(crate) fn prefers_apple_vision(self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            matches!(self, Self::Auto | Self::AppleVision)
-                && kakusu_ocr::AppleVisionBackend::is_available()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = self;
-            false
-        }
+        matches!(self, Self::Auto | Self::AppleVision)
+            && kakusu_ocr::AppleVisionBackend::is_available()
     }
 }
 

@@ -30,7 +30,9 @@ use kakusu_core::{
 
 use crate::KakusuRuntime;
 use crate::clipboard;
-use crate::config::{AppConfig, OcrEngineKind};
+use crate::config::AppConfig;
+#[cfg(target_os = "macos")]
+use crate::config::OcrEngineKind;
 use crate::desktop::{DesktopBridge, TRAY_SUCCESS_FRAMES};
 use crate::history::History;
 use crate::icons::{icon, paths as icon_paths};
@@ -1535,7 +1537,7 @@ impl KakusuWorkspace {
             .child(label.into())
     }
 
-    /// Signature "Veiled K" architectural emblem + clean Kakusu wordmark.
+    /// Signature "Viewfinder Seal" emblem + clean Kakusu wordmark.
     fn render_brand_mark(pal: &Palette) -> impl IntoElement {
         div()
             .flex()
@@ -1555,7 +1557,7 @@ impl KakusuWorkspace {
                     .items_center()
                     .justify_center()
                     .child(icon(
-                        icon_paths::LOGO_K_BASE,
+                        icon_paths::LOGO_FRAME,
                         18.0,
                         gpui::rgb(0x00f3_f1ec).into(),
                     ))
@@ -1566,7 +1568,7 @@ impl KakusuWorkspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(icon_paths::LOGO_K_SLASH, 18.0, pal.accent)),
+                            .child(icon(icon_paths::LOGO_SEAL, 18.0, pal.accent)),
                     ),
             )
             .child(
@@ -3467,6 +3469,7 @@ impl KakusuWorkspace {
             )
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
     fn render_settings_ocr_engine(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         {
