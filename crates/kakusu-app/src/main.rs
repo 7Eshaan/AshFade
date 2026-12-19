@@ -10,6 +10,7 @@
 mod capture;
 mod capture_overlay;
 mod clipboard;
+mod compare;
 mod config;
 mod desktop;
 mod history;
@@ -65,8 +66,7 @@ pub(crate) struct KakusuRuntime {
     pub(crate) pending_open_files: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) active_window: Option<WindowHandle<KakusuWorkspace>>,
     pub(crate) capture_overlays: Vec<WindowHandle<CaptureOverlayView>>,
-    pub(crate) last_watch_seen_hash: Option<u64>,
-    pub(crate) last_watch_written_hash: Option<u64>,
+    pub(crate) watch: clipboard::Watch,
     pub(crate) headless_scanning: bool,
 }
 
@@ -135,8 +135,7 @@ fn main() {
             pending_open_files,
             active_window: None,
             capture_overlays: Vec::new(),
-            last_watch_seen_hash: None,
-            last_watch_written_hash: None,
+            watch: clipboard::Watch::default(),
             headless_scanning: false,
         });
 
@@ -149,6 +148,7 @@ fn main() {
                 .active_window
                 .is_some_and(|handle| handle.window_id() == closed_id)
             {
+                runtime.watch.invalidate();
                 runtime.active_window = None;
             }
             runtime
@@ -434,6 +434,7 @@ pub(crate) fn open_or_focus_window(action: LaunchAction, cx: &mut App) {
 }
 
 fn open_fresh_window(action: LaunchAction, cx: &mut App) {
+    cx.global_mut::<KakusuRuntime>().watch.invalidate();
     let bounds = Bounds::centered(None, size(px(1140.0), px(750.0)), cx);
     let desktop = Rc::clone(&cx.global::<KakusuRuntime>().desktop);
     let engine = cx.global::<KakusuRuntime>().engine.clone();
@@ -513,18 +514,15 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
             } else {
                 let watched = {
                     let runtime = cx.global_mut::<KakusuRuntime>();
+                    runtime.watch.invalidate();
                     runtime.config.auto_watch = !runtime.config.auto_watch;
                     runtime.config.save();
                     runtime.config.auto_watch
                 };
-                let fp = watched
-                    .then(|| clipboard::read_image(cx).ok())
-                    .flatten()
-                    .map(|rgb| clipboard::image_fingerprint(&rgb));
-                let runtime = cx.global_mut::<KakusuRuntime>();
-                if let Some(hash) = fp {
-                    runtime.last_watch_seen_hash = Some(hash);
+                if watched {
+                    clipboard::arm(cx);
                 }
+                let runtime = cx.global::<KakusuRuntime>();
                 if runtime.headless_scanning {
                     runtime.desktop.set_auto_watch_checked(watched);
                 } else {
@@ -552,23 +550,18 @@ fn spawn_headless_auto_watch_loop(cx: &App) {
                 {
                     return;
                 }
-                let Ok(rgb) = clipboard::read_image(cx) else {
+                let Some((rgb, job)) = clipboard::read_for_scan(cx, clipboard::Origin::Tray) else {
                     return;
                 };
-                let fp = clipboard::image_fingerprint(&rgb);
-                if runtime.last_watch_seen_hash == Some(fp)
-                    || runtime.last_watch_written_hash == Some(fp)
-                {
-                    return;
-                }
-
-                let cfg = runtime.config.clone();
-                let engine = runtime.engine.clone();
                 let runtime = cx.global_mut::<KakusuRuntime>();
-                runtime.last_watch_seen_hash = Some(fp);
                 runtime.headless_scanning = true;
-
-                run_headless_auto_clean(rgb, cfg, engine, cx);
+                run_headless_auto_clean(
+                    rgb,
+                    job,
+                    runtime.config.clone(),
+                    runtime.engine.clone(),
+                    cx,
+                );
             });
         }
     })
@@ -633,6 +626,7 @@ const fn hex_nibble(b: u8) -> Option<u8> {
 
 fn run_headless_auto_clean(
     rgb: image::RgbImage,
+    job: clipboard::Job,
     cfg: AppConfig,
     engine: OcrEngineHandle,
     cx: &App,
@@ -679,19 +673,18 @@ fn run_headless_auto_clean(
                     return Ok::<_, anyhow::Error>(None);
                 }
                 let (clean_rgb, clean_png) = render_redacted_output(&rgb, &scan.detections, style)?;
-                Ok(Some((clean_rgb, clean_png)))
+                Ok(Some((rgb, clean_rgb, clean_png)))
             })
             .await;
 
         let mut play_success = false;
         cx.update(|cx| {
             cx.global_mut::<KakusuRuntime>().headless_scanning = false;
-            if let Ok(Some((clean_rgb, clean_png))) = outcome {
-                let fp = clipboard::image_fingerprint(&clean_rgb);
-                cx.global_mut::<KakusuRuntime>().last_watch_written_hash = Some(fp);
-                if clipboard::write_image(cx, &clean_rgb, &clean_png).is_ok() {
-                    play_success = true;
-                }
+            if let Ok(Some((rgb, clean_rgb, clean_png))) = outcome {
+                play_success = clipboard::publish(cx, &clean_rgb, clean_png, Some((job, &rgb)))
+                    .unwrap_or(false);
+            } else if outcome.is_err() {
+                tracing::warn!("Auto-Watch scan failed, clipboard left unchanged");
             }
             if !play_success {
                 let runtime = cx.global::<KakusuRuntime>();

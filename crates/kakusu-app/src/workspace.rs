@@ -29,7 +29,8 @@ use kakusu_core::{
 };
 
 use crate::KakusuRuntime;
-use crate::clipboard;
+use crate::clipboard::{self, Job, Origin};
+use crate::compare::Compare;
 use crate::config::AppConfig;
 #[cfg(target_os = "macos")]
 use crate::config::OcrEngineKind;
@@ -122,6 +123,67 @@ impl ViewMode {
     }
 }
 
+/// Only a completed scan or a deliberate manual review enables export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanState {
+    Empty,
+    Pending,
+    Ready,
+    Failed,
+    Reviewed,
+}
+
+impl ScanState {
+    fn finish(&mut self, current: u64, result: u64, success: bool) -> bool {
+        if *self != Self::Pending || result != current {
+            return false;
+        }
+        *self = if success { Self::Ready } else { Self::Failed };
+        true
+    }
+
+    fn confirm_review(&mut self, current: u64, prompted: u64) {
+        if current == prompted && *self == Self::Failed {
+            *self = Self::Reviewed;
+        }
+    }
+
+    fn edited(&mut self) {
+        if *self == Self::Reviewed {
+            *self = Self::Failed;
+        }
+    }
+
+    const fn export_error(self, automatic: bool) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Reviewed if !automatic => None,
+            Self::Failed | Self::Reviewed => {
+                Some("Scan failed. Retry or confirm manual review before exporting.")
+            }
+            Self::Pending => Some("Still scanning — one moment"),
+            Self::Empty => Some("Paste or open a screenshot first"),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Exception {
+    Cancel,
+    SkipOnce,
+    Always,
+}
+
+impl Exception {
+    const fn from_answer(answer: Option<usize>) -> Self {
+        match answer {
+            Some(1) => Self::SkipOnce,
+            Some(2) => Self::Always,
+            _ => Self::Cancel,
+        }
+    }
+}
+
 /// Active screenshot session kept strictly in memory (zero disk writes unless user saves).
 struct LoadedImage {
     original: Arc<RgbImage>,
@@ -165,18 +227,15 @@ pub(crate) struct KakusuWorkspace {
     settings_open: bool,
     settings_generation: u64,
     show_overlays: bool,
-    dragging_split: bool,
-    split_ratio: f32,
+    compare: Compare,
     view_mode: ViewMode,
     hovered_detection: Option<usize>,
-    is_scanning: bool,
+    scan: ScanState,
     show_scan_spinner: bool,
     scan_anim_progress: Option<f32>,
     scan_generation: u64,
     copied_confirm: bool,
     toast_generation: u64,
-    last_watch_seen_hash: Option<u64>,
-    last_watch_written_hash: Option<u64>,
     toast: Option<Toast>,
     scan_task: Option<Task<()>>,
     spinner_task: Option<Task<()>>,
@@ -202,6 +261,13 @@ impl KakusuWorkspace {
         desktop.set_resting_icon(config.auto_watch);
 
         let watch_task = Self::spawn_auto_watch_loop(window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.compare.held() {
+                this.compare.cancel();
+                cx.notify();
+            }
+        })
+        .detach();
 
         let mut workspace = Self {
             focus_handle,
@@ -217,18 +283,15 @@ impl KakusuWorkspace {
             settings_open: false,
             settings_generation: 0,
             show_overlays: true,
-            dragging_split: false,
-            split_ratio: 0.5,
+            compare: Compare::default(),
             view_mode: ViewMode::Redacted,
             hovered_detection: None,
-            is_scanning: false,
+            scan: ScanState::Empty,
             show_scan_spinner: false,
             scan_anim_progress: None,
             scan_generation: 0,
             copied_confirm: false,
             toast_generation: 0,
-            last_watch_seen_hash: cx.global::<KakusuRuntime>().last_watch_seen_hash,
-            last_watch_written_hash: cx.global::<KakusuRuntime>().last_watch_written_hash,
             toast: None,
             scan_task: None,
             spinner_task: None,
@@ -257,7 +320,7 @@ impl KakusuWorkspace {
                     .timer(Duration::from_millis(750))
                     .await;
                 let ok = this.update_in(cx, |view, window, cx| {
-                    if !view.config.auto_watch || view.is_scanning {
+                    if !view.config.auto_watch || view.scan == ScanState::Pending {
                         return;
                     }
                     view.check_clipboard_for_auto_watch(window, cx);
@@ -270,21 +333,9 @@ impl KakusuWorkspace {
     }
 
     fn check_clipboard_for_auto_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(rgb) = clipboard::read_image(cx) else {
-            return;
-        };
-        let fp = clipboard::image_fingerprint(&rgb);
-        if self.last_watch_seen_hash == Some(fp) || self.last_watch_written_hash == Some(fp) {
-            return;
+        if let Some((rgb, job)) = clipboard::read_for_scan(cx, Origin::Watch) {
+            self.load_image(rgb, Some(job), window, cx);
         }
-        self.last_watch_seen_hash = Some(fp);
-        cx.global_mut::<KakusuRuntime>().last_watch_seen_hash = Some(fp);
-        tracing::info!(
-            width = rgb.width(),
-            height = rgb.height(),
-            "auto-watch detected new screenshot on clipboard"
-        );
-        self.load_image(rgb, true, window, cx);
     }
 
     const fn shortcut_mod() -> &'static str {
@@ -307,7 +358,13 @@ impl KakusuWorkspace {
 
     fn persist_config(&self, cx: &mut Context<Self>) {
         self.config.save();
-        cx.global_mut::<KakusuRuntime>().config = self.config.clone();
+        self.sync_config(cx);
+    }
+
+    fn sync_config(&self, cx: &mut Context<Self>) {
+        let runtime = cx.global_mut::<KakusuRuntime>();
+        runtime.watch.invalidate();
+        runtime.config = self.config.clone();
     }
 
     const fn style_index(style: RedactionStyle) -> usize {
@@ -336,13 +393,11 @@ impl KakusuWorkspace {
     }
 
     pub(crate) fn handle_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match clipboard::read_image(cx) {
-            Ok(rgb) => {
-                self.last_watch_seen_hash = Some(clipboard::image_fingerprint(&rgb));
-                self.load_image(rgb, false, window, cx);
+        match clipboard::read_for_scan(cx, Origin::Paste) {
+            Some((rgb, job)) => {
+                self.load_image(rgb, self.config.auto_copy.then_some(job), window, cx);
             }
-            Err(err) => {
-                tracing::debug!(?err, "clipboard paste had no image");
+            None => {
                 self.show_toast(
                     "Clipboard does not contain an image — take a screenshot first",
                     true,
@@ -360,7 +415,7 @@ impl KakusuWorkspace {
         cx: &mut Context<Self>,
     ) {
         match clipboard::load_image_file(path) {
-            Ok(rgb) => self.load_image(rgb, false, window, cx),
+            Ok(rgb) => self.load_image(rgb, None, window, cx),
             Err(err) => self.show_toast(format!("Open failed: {err}"), true, window, cx),
         }
     }
@@ -371,7 +426,7 @@ impl KakusuWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_image(rgb, false, window, cx);
+        self.load_image(rgb, None, window, cx);
     }
 
     pub(crate) fn show_error_toast(
@@ -396,11 +451,11 @@ impl KakusuWorkspace {
         for path in paths.paths() {
             match clipboard::load_image_file(path) {
                 Ok(rgb) => {
-                    self.load_image(rgb, false, window, cx);
+                    self.load_image(rgb, None, window, cx);
                     return;
                 }
-                Err(err) => {
-                    tracing::debug!(?path, ?err, "skipped non-image dropped path");
+                Err(_) => {
+                    tracing::debug!("skipped non-image dropped path");
                 }
             }
         }
@@ -429,7 +484,7 @@ impl KakusuWorkspace {
             };
             let _ = this.update_in(cx, |view, window, cx| {
                 match clipboard::load_image_file(&path) {
-                    Ok(rgb) => view.load_image(rgb, false, window, cx),
+                    Ok(rgb) => view.load_image(rgb, None, window, cx),
                     Err(err) => view.show_toast(format!("Open failed: {err}"), true, window, cx),
                 }
             });
@@ -442,8 +497,8 @@ impl KakusuWorkspace {
             self.show_toast("Paste or open a screenshot first", true, window, cx);
             return;
         };
-        if self.is_scanning {
-            self.show_toast("Still scanning — one moment", false, window, cx);
+        if let Some(message) = self.scan.export_error(false) {
+            self.show_toast(message, true, window, cx);
             return;
         }
 
@@ -491,10 +546,11 @@ impl KakusuWorkspace {
     fn load_image(
         &mut self,
         rgb: RgbImage,
-        from_auto_watch: bool,
+        job: Option<Job>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus_handle.focus(window, cx);
         self.release_gpu_textures(window, cx);
 
         let original_render = rgb_to_render_image(&rgb);
@@ -518,10 +574,10 @@ impl KakusuWorkspace {
         self.pan_drag = None;
         self.zoom = 1.0;
         self.pan = (0.0, 0.0);
-        self.dragging_split = false;
+        self.compare = Compare::default();
         self.hovered_detection = None;
         self.view_mode = ViewMode::Redacted;
-        self.is_scanning = true;
+        self.scan = ScanState::Pending;
         self.show_scan_spinner = false;
         self.scan_anim_progress = None;
         self.copied_confirm = false;
@@ -530,7 +586,7 @@ impl KakusuWorkspace {
 
         self.start_tray_scan_animation(generation, window, cx);
         self.spawn_scan_spinner(generation, window, cx);
-        self.spawn_background_scan(original, generation, from_auto_watch, window, cx);
+        self.spawn_background_scan(original, generation, job, window, cx);
     }
 
     fn spawn_scan_spinner(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -539,7 +595,7 @@ impl KakusuWorkspace {
                 .timer(Duration::from_millis(260))
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.is_scanning && view.scan_generation == generation {
+                if view.scan == ScanState::Pending && view.scan_generation == generation {
                     view.show_scan_spinner = true;
                     cx.notify();
                 }
@@ -552,7 +608,7 @@ impl KakusuWorkspace {
         &mut self,
         original: Arc<RgbImage>,
         generation: u64,
-        from_auto_watch: bool,
+        job: Option<Job>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -588,44 +644,65 @@ impl KakusuWorkspace {
                 .await;
 
             let _ = this.update_in(cx, |view, window, cx| {
-                if view.scan_generation != generation {
+                if !view
+                    .scan
+                    .finish(view.scan_generation, generation, scan_outcome.is_ok())
+                {
                     return;
                 }
-                view.is_scanning = false;
                 view.show_scan_spinner = false;
                 view.spinner_task = None;
                 view.tray_anim_task = None;
                 view.desktop.set_resting_icon(view.config.auto_watch);
 
-                match scan_outcome {
-                    Ok((scan, redacted_render)) => {
-                        let found_any = !scan.detections.is_empty();
-                        if let Some(session) = view.session.as_mut() {
-                            if let Some(old) = session.redacted_render.replace(redacted_render) {
-                                cx.drop_image(old, Some(window));
-                            }
-                            session.ocr = Some(scan.ocr);
-                            session.detections = scan.detections;
-                            session.matched_texts = scan.matched_texts;
-                            session.history.clear();
-                            session.backend_name = Some(scan.backend_name);
-                            session.scan_ms = Some(scan.elapsed_ms);
+                if let Ok((scan, redacted_render)) = scan_outcome {
+                    let found_any = !scan.detections.is_empty();
+                    if let Some(session) = view.session.as_mut() {
+                        if let Some(old) = session.redacted_render.replace(redacted_render) {
+                            cx.drop_image(old, Some(window));
                         }
-                        if view.config.scan_animation && !cx.reduce_motion() {
-                            view.trigger_scanline_sweep(window, cx);
-                        }
-                        if from_auto_watch {
-                            if found_any {
-                                view.copy_clean_with_prefix("Auto-cleaned", true, window, cx);
-                            }
-                        } else if view.config.auto_copy {
-                            view.copy_clean_with_prefix("Auto-copied", true, window, cx);
-                        }
+                        session.ocr = Some(scan.ocr);
+                        let manual = session
+                            .detections
+                            .iter()
+                            .filter(|d| d.kind == SecretKind::Manual)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        session.detections = scan.detections;
+                        session.detections.extend(manual);
+                        session.matched_texts = scan.matched_texts;
+                        session.history.clear();
+                        session.backend_name = Some(scan.backend_name);
+                        session.scan_ms = Some(scan.elapsed_ms);
                     }
-                    Err(err) => {
-                        tracing::error!(?err, "background OCR scan failed");
-                        view.show_toast(format!("Scan error: {err}"), true, window, cx);
+                    if style != view.config.style
+                        || view.session.as_ref().is_some_and(|s| {
+                            s.detections.iter().any(|d| d.kind == SecretKind::Manual)
+                        })
+                    {
+                        view.rebuild_redacted_preview(window, cx);
                     }
+                    if view.config.scan_animation && !cx.reduce_motion() {
+                        view.trigger_scanline_sweep(window, cx);
+                    }
+                    if let Some(job) = job
+                        && (found_any || job.origin == Origin::Paste)
+                    {
+                        let prefix = if job.origin == Origin::Paste {
+                            "Auto-copied"
+                        } else {
+                            "Auto-cleaned"
+                        };
+                        view.copy_clean_with_prefix(prefix, Some(job), window, cx);
+                    }
+                } else {
+                    tracing::warn!("OCR scan failed, export blocked");
+                    view.show_toast(
+                        "Scan failed. Retry or review the image manually.",
+                        true,
+                        window,
+                        cx,
+                    );
                 }
                 cx.notify();
             });
@@ -645,7 +722,7 @@ impl KakusuWorkspace {
             loop {
                 let keep_going = this
                     .update(cx, |view, _| {
-                        if !view.is_scanning || view.scan_generation != generation {
+                        if view.scan != ScanState::Pending || view.scan_generation != generation {
                             return false;
                         }
                         view.desktop.set_scan_frame(frame);
@@ -685,7 +762,7 @@ impl KakusuWorkspace {
                 .await;
 
             let _ = this.update(cx, |view, _| {
-                if !view.is_scanning {
+                if view.scan != ScanState::Pending {
                     view.desktop.set_resting_icon(view.config.auto_watch);
                 }
             });
@@ -724,6 +801,7 @@ impl KakusuWorkspace {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        self.scan.edited();
         let mut preview = (*session.original).clone();
         redact_in_place(&mut preview, &session.detections, self.config.style);
         let new_render = rgb_to_render_image(&preview);
@@ -734,11 +812,11 @@ impl KakusuWorkspace {
     }
 
     fn handle_copy_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.copy_clean_with_prefix("Copied clean PNG", true, window, cx);
+        let _ = self.copy_clean_with_prefix("Copied clean PNG", None, window, cx);
     }
 
     fn handle_copy_and_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_clean_with_prefix("Copied clean PNG", true, window, cx) {
+        if self.copy_clean_with_prefix("Copied clean PNG", None, window, cx) {
             #[cfg(target_os = "windows")]
             window.minimize_window();
             #[cfg(not(target_os = "windows"))]
@@ -749,7 +827,7 @@ impl KakusuWorkspace {
     fn copy_clean_with_prefix(
         &mut self,
         prefix: &'static str,
-        animate_tray: bool,
+        job: Option<Job>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -757,25 +835,31 @@ impl KakusuWorkspace {
             self.show_toast("Paste a screenshot first", true, window, cx);
             return false;
         };
-        if self.is_scanning {
-            self.show_toast("Still scanning — one moment", false, window, cx);
+        if let Some(message) = self.scan.export_error(job.is_some()) {
+            self.show_toast(message, true, window, cx);
             return false;
         }
 
         let enabled_count = session.detections.iter().filter(|d| d.enabled).count();
         match render_redacted_output(&session.original, &session.detections, self.config.style) {
             Ok((clean_rgb, clean_png)) => {
-                // Record the clean image fingerprint so Auto-Watch never re-scans its own output.
-                let fp = clipboard::image_fingerprint(&clean_rgb);
-                self.last_watch_written_hash = Some(fp);
-                cx.global_mut::<KakusuRuntime>().last_watch_written_hash = Some(fp);
-                match clipboard::write_image(cx, &clean_rgb, &clean_png) {
-                    Ok(()) => {
-                        if animate_tray {
-                            self.play_tray_success_animation(window, cx);
-                        }
+                let automatic = job.map(|job| (job, session.original.as_ref()));
+                match clipboard::publish(cx, &clean_rgb, clean_png, automatic) {
+                    Ok(false) => {
+                        self.show_toast(
+                            "Clipboard or settings changed. Automatic copy skipped.",
+                            false,
+                            window,
+                            cx,
+                        );
+                        false
+                    }
+                    Ok(true) => {
+                        self.play_tray_success_animation(window, cx);
                         self.trigger_copy_confirm(window, cx);
-                        let msg = if enabled_count == 0 {
+                        let msg = if self.scan == ScanState::Reviewed {
+                            format!("Copied after manual review · {enabled_count} hidden")
+                        } else if enabled_count == 0 {
                             format!("{prefix} · 0 secrets found")
                         } else {
                             format!("{prefix} · {enabled_count} hidden · metadata stripped")
@@ -864,32 +948,73 @@ impl KakusuWorkspace {
             return;
         }
 
-        let matched = self
+        if self.scan != ScanState::Ready {
+            return;
+        }
+        let generation = self.scan_generation;
+        // Do not pass OCR text into a platform dialog. Nothing is persisted
+        // unless the user deliberately chooses the non-default permanent option.
+        let can_persist = self
             .session
             .as_ref()
-            .and_then(|s| s.matched_texts.get(&det.rect))
-            .cloned();
-        if let Some(token) = matched {
-            let already_listed = self
-                .config
-                .allowlist
-                .exact
-                .iter()
-                .any(|e| e.eq_ignore_ascii_case(&token));
-            if !already_listed {
-                self.config.allowlist.allow_exact(token);
-                self.persist_config(cx);
-            }
-            self.rerun_detectors_on_cached_ocr(false, window, cx);
-            self.show_toast(
-                "Added to allowlist · Manage anytime in Settings",
-                false,
-                window,
-                cx,
-            );
+            .is_some_and(|s| s.matched_texts.contains_key(&det.rect));
+        let mut buttons = vec![
+            gpui::PromptButton::cancel("Cancel"),
+            gpui::PromptButton::new("Skip once"),
+        ];
+        let detail = if can_persist {
+            buttons.push(gpui::PromptButton::new("Always allow"));
+            "Skip once changes only this box. Always allow saves the recognized value as plain text in config.toml and stops hiding it in future scans."
         } else {
-            self.handle_toggle_detection(index, window, cx);
-        }
+            "This box cannot be linked to a single value. Skip once changes only this box."
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Leave this finding visible?",
+            Some(detail),
+            &buttons,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await.ok();
+            let _ = this.update_in(cx, |view, window, cx| {
+                let Some(session) = &view.session else { return };
+                if view.scan_generation != generation
+                    || view.scan != ScanState::Ready
+                    || session.detections.get(index) != Some(&det)
+                {
+                    return;
+                }
+                match Exception::from_answer(choice) {
+                    Exception::SkipOnce if det.enabled => {
+                        view.handle_toggle_detection(index, window, cx);
+                    }
+                    Exception::Always if can_persist => {
+                        if let Some(token) = session.matched_texts.get(&det.rect) {
+                            if !view.config.save_exception(token, AppConfig::save) {
+                                view.show_toast(
+                                    "Could not save exception. Allowlist unchanged.",
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
+                            view.sync_config(cx);
+                            view.rerun_detectors_on_cached_ocr(false, window, cx);
+                            view.show_toast(
+                                "Allowed for future scans · Manage in Settings",
+                                false,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        })
+        .detach();
     }
 
     fn handle_toggle_category(
@@ -921,6 +1046,10 @@ impl KakusuWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scan == ScanState::Pending {
+            self.retry_scan(window, cx);
+            return;
+        }
         if let Some(session) = self.session.as_mut()
             && let Some(ocr) = session.ocr.as_ref()
         {
@@ -1016,6 +1145,7 @@ impl KakusuWorkspace {
     fn handle_toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
         if self.settings_open {
+            self.compare.cancel();
             self.settings_generation = self.settings_generation.wrapping_add(1);
         }
         cx.notify();
@@ -1031,7 +1161,7 @@ impl KakusuWorkspace {
 
     fn handle_load_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match image::load_from_memory(SAMPLE_DEMO_PNG) {
-            Ok(img) => self.load_image(img.to_rgb8(), false, window, cx),
+            Ok(img) => self.load_image(img.to_rgb8(), None, window, cx),
             Err(err) => self.show_toast(format!("Sample decode failed: {err}"), true, window, cx),
         }
     }
@@ -1069,17 +1199,48 @@ impl KakusuWorkspace {
         if engine_kind.prefers_apple_vision() {
             self.engine.unload_if_idle(Duration::ZERO);
         }
-        // Re-scan active screenshot immediately so users can compare Apple Vision vs ocrs live.
-        if let Some(original) = self.session.as_ref().map(|s| Arc::clone(&s.original)) {
+        self.retry_scan(window, cx);
+    }
+
+    fn retry_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_mut() {
+            session.ocr = None;
+            session.matched_texts.clear();
+            let original = Arc::clone(&session.original);
             self.scan_generation = self.scan_generation.wrapping_add(1);
             let generation = self.scan_generation;
-            self.is_scanning = true;
+            self.scan = ScanState::Pending;
+            self.copied_confirm = false;
             self.show_scan_spinner = false;
             self.start_tray_scan_animation(generation, window, cx);
             self.spawn_scan_spinner(generation, window, cx);
-            self.spawn_background_scan(original, generation, false, window, cx);
+            // Never auto-copy after a retry, preference change or manual review.
+            self.spawn_background_scan(original, generation, None, window, cx);
         }
         cx.notify();
+    }
+
+    fn confirm_manual_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scan != ScanState::Failed {
+            return;
+        }
+        let generation = self.scan_generation;
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Have you checked the entire screenshot?",
+            Some("Automatic scanning failed. Only the visible redactions will be applied. Cancel to draw any missing boxes before exporting."),
+            &[gpui::PromptButton::cancel("Cancel"), gpui::PromptButton::new("I reviewed the image")],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(1) = answer.await {
+                let _ = this.update(cx, |view, cx| {
+                    view.scan.confirm_review(view.scan_generation, generation);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn handle_toggle_region(
@@ -1192,13 +1353,21 @@ impl KakusuWorkspace {
         }
     }
 
-    fn handle_set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+    fn handle_set_view_mode(
+        &mut self,
+        mode: ViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.session.is_none() || self.view_mode == mode {
             return;
         }
+        // The focusable slider disappears when leaving Split. Keep the workspace
+        // in the dispatch tree for the next shortcut.
+        self.focus_handle.focus(window, cx);
         self.view_mode = mode;
         self.drag_selection = None;
-        self.dragging_split = false;
+        self.compare.cancel();
         self.hovered_detection = None;
         cx.notify();
     }
@@ -1212,17 +1381,13 @@ impl KakusuWorkspace {
     pub(crate) fn handle_toggle_auto_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config.auto_watch = !self.config.auto_watch;
         self.persist_config(cx);
-        if self.is_scanning {
+        if self.scan == ScanState::Pending {
             self.desktop.set_auto_watch_checked(self.config.auto_watch);
         } else {
             self.desktop.set_resting_icon(self.config.auto_watch);
         }
         if self.config.auto_watch {
-            if let Ok(rgb) = clipboard::read_image(cx) {
-                let fp = clipboard::image_fingerprint(&rgb);
-                self.last_watch_seen_hash = Some(fp);
-                cx.global_mut::<KakusuRuntime>().last_watch_seen_hash = Some(fp);
-            }
+            clipboard::arm(cx);
             self.show_toast(
                 "Auto-Watch armed — new screenshots will be cleaned automatically",
                 false,
@@ -1235,7 +1400,7 @@ impl KakusuWorkspace {
         cx.notify();
     }
 
-    fn handle_toggle_split(&mut self, cx: &mut Context<Self>) {
+    fn handle_toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.is_none() {
             return;
         }
@@ -1244,7 +1409,7 @@ impl KakusuWorkspace {
         } else {
             ViewMode::Split
         };
-        self.handle_set_view_mode(next, cx);
+        self.handle_set_view_mode(next, window, cx);
     }
 
     fn handle_canvas_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -1252,8 +1417,9 @@ impl KakusuWorkspace {
             return;
         }
         if self.view_mode == ViewMode::Split {
-            self.dragging_split = true;
-            self.update_split_from_point(event.position);
+            if let Some(at) = self.split_position(event.position) {
+                self.compare.press(at, Instant::now());
+            }
             cx.notify();
             return;
         }
@@ -1275,8 +1441,12 @@ impl KakusuWorkspace {
             cx.notify();
             return;
         }
-        if self.dragging_split {
-            self.update_split_from_point(event.position);
+        if self.compare.held() {
+            if !event.dragging() {
+                self.compare.cancel();
+            } else if let Some(at) = self.split_position(event.position) {
+                self.compare.move_to(at, Instant::now());
+            }
             cx.notify();
             return;
         }
@@ -1296,9 +1466,8 @@ impl KakusuWorkspace {
             cx.notify();
             return;
         }
-        if self.dragging_split {
-            self.dragging_split = false;
-            self.update_split_from_point(event.position);
+        if self.compare.held() {
+            self.compare.release(Instant::now());
             cx.notify();
             return;
         }
@@ -1325,11 +1494,16 @@ impl KakusuWorkspace {
         cx.notify();
     }
 
-    fn update_split_from_point(&mut self, pos: Point<Pixels>) {
-        if let Some(bounds) = self.image_bounds.get() {
-            let bw = f32::from(bounds.size.width).max(1.0);
-            let rel = (f32::from(pos.x) - f32::from(bounds.origin.x)) / bw;
-            self.split_ratio = rel.clamp(0.03, 0.97);
+    fn split_position(&self, pos: Point<Pixels>) -> Option<f32> {
+        let bounds = self.image_bounds.get()?;
+        let width = f32::from(bounds.size.width);
+        (width > 0.0).then(|| (f32::from(pos.x - bounds.left()) / width).clamp(0.0, 1.0))
+    }
+
+    fn nudge_split(&mut self, step: f32, cx: &mut Context<Self>) {
+        if self.view_mode == ViewMode::Split && !self.settings_open {
+            self.compare.nudge(step);
+            cx.notify();
         }
     }
 
@@ -1382,9 +1556,9 @@ impl KakusuWorkspace {
             cx.notify();
             return;
         }
-        if self.drag_selection.is_some() || self.dragging_split || self.pan_drag.is_some() {
+        if self.drag_selection.is_some() || self.compare.held() || self.pan_drag.is_some() {
             self.drag_selection = None;
-            self.dragging_split = false;
+            self.compare.cancel();
             self.pan_drag = None;
             cx.notify();
             return;
@@ -1395,12 +1569,14 @@ impl KakusuWorkspace {
             self.spinner_task = None;
             self.anim_task = None;
             self.tray_anim_task = None;
-            self.is_scanning = false;
+            self.scan = ScanState::Empty;
             self.show_scan_spinner = false;
             self.scan_anim_progress = None;
             self.copied_confirm = false;
             self.zoom = 1.0;
             self.pan = (0.0, 0.0);
+            self.focus_handle.focus(window, cx);
+            self.compare = Compare::default();
             self.view_mode = ViewMode::Redacted;
             self.hovered_detection = None;
             self.image_bounds.set(None);
@@ -1645,8 +1821,8 @@ impl KakusuWorkspace {
                         pal.text_secondary
                     })
                     .hover(|s| s.text_color(pal.text_primary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.handle_set_view_mode(mode, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.handle_set_view_mode(mode, window, cx);
                     }))
                     .child(label)
             }))
@@ -2318,94 +2494,6 @@ impl KakusuWorkspace {
             )
     }
 
-    fn render_split_overlay(
-        &self,
-        session: &LoadedImage,
-        display_w: f32,
-        display_h: f32,
-        pal: &Palette,
-    ) -> AnyElement {
-        let split_x = (display_w * self.split_ratio).clamp(8.0, display_w - 8.0);
-        let original = Arc::clone(&session.original_render);
-
-        div()
-            .absolute()
-            .inset_0()
-            // Left clipped ORIGINAL pane
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(px(split_x))
-                    .h(px(display_h))
-                    .overflow_hidden()
-                    .child(img(original).w(px(display_w)).h(px(display_h))),
-            )
-            // Precision vermilion vertical divider line
-            .child(
-                div()
-                    .absolute()
-                    .left(px(split_x - 1.0))
-                    .top_0()
-                    .w(px(2.0))
-                    .h(px(display_h))
-                    .bg(pal.accent),
-            )
-            // Tactile vertical grip capsule handle
-            .child(
-                div()
-                    .absolute()
-                    .left(px(split_x - 13.0))
-                    .top(px((display_h * 0.5) - 19.0))
-                    .w(px(26.0))
-                    .h(px(38.0))
-                    .rounded_full()
-                    .bg(pal.bg_surface)
-                    .border_2()
-                    .border_color(pal.accent)
-                    .shadow(pal.stage_shadows())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(icon_paths::SPLIT, 14.0, pal.accent)),
-            )
-            // Quiet architectural corner stamps
-            .child(
-                div()
-                    .absolute()
-                    .left_3()
-                    .top_3()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(px(4.0))
-                    .bg(pal.bg_hud)
-                    .border_1()
-                    .border_color(pal.border_strong)
-                    .text_size(px(10.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.text_secondary)
-                    .child("Original"),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right_3()
-                    .top_3()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(px(4.0))
-                    .bg(pal.jade_bg)
-                    .border_1()
-                    .border_color(pal.jade_border)
-                    .text_size(px(10.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.jade_text)
-                    .child("Redacted"),
-            )
-            .into_any_element()
-    }
-
     /// Vermilion laser scanline with a translucent trailing veil.
     fn render_scanline_overlay(&self, display_h: f32, pal: &Palette) -> Option<AnyElement> {
         let progress = self.scan_anim_progress?;
@@ -2470,8 +2558,7 @@ impl KakusuWorkspace {
                 .collect()
         };
 
-        let split_layer = (self.view_mode == ViewMode::Split)
-            .then(|| self.render_split_overlay(session, display_w, display_h, pal));
+        let split = self.view_mode == ViewMode::Split && session.redacted_render.is_some();
         let scanline = self.render_scanline_overlay(display_h, pal);
         let drag_preview = self.render_drag_preview(pal);
 
@@ -2479,10 +2566,36 @@ impl KakusuWorkspace {
             .id("screenshot-stage")
             .ml(px(self.pan.0))
             .mt(px(self.pan.1))
-            .when(
-                self.view_mode == ViewMode::Split,
-                gpui::Styled::cursor_col_resize,
-            )
+            .when(split, |stage| {
+                let increment = cx.weak_entity();
+                let decrement = cx.weak_entity();
+                stage.cursor_col_resize()
+                    .tab_index(0)
+                    .focus_visible(|s| {
+                        s.shadow(vec![
+                            gpui::BoxShadow::new(px(0.0), px(0.0), pal.accent)
+                                .spread_radius(px(2.0)),
+                        ])
+                    })
+                    .role(gpui::Role::Slider)
+                    .aria_label("Image comparison")
+                    .aria_description("Before on the left, after on the right. Use the left and right arrow keys.")
+                    .aria_orientation(gpui::Orientation::Horizontal)
+                    .aria_numeric_value(self.compare.percent())
+                    .aria_min_numeric_value(0.0)
+                    .aria_max_numeric_value(100.0)
+                    .aria_numeric_value_step(10.0)
+                    .on_a11y_action(gpui::AccessibleAction::Increment, move |_, _, cx| {
+                        let _ = increment.update(cx, |this, cx| this.nudge_split(0.1, cx));
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Decrement, move |_, _, cx| {
+                        let _ = decrement.update(cx, |this, cx| this.nudge_split(-0.1, cx));
+                    })
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        this.compare.hovered = *over;
+                        cx.notify();
+                    }))
+            })
             .when(
                 self.view_mode != ViewMode::Split,
                 gpui::Styled::cursor_crosshair,
@@ -2498,12 +2611,22 @@ impl KakusuWorkspace {
             .w(px(display_w))
             .h(px(display_h))
             .rounded(px(6.0))
-            .border_1()
-            .border_color(pal.border_strong)
+            .when(!split, |stage| stage.border_1().border_color(pal.border_strong))
             .shadow(pal.stage_shadows())
-            .child(img(base_image).w(px(display_w)).h(px(display_h)))
+            .map(|stage| {
+                if split {
+                    stage.child(self.compare.overlay(
+                        Arc::clone(&session.original_render),
+                        base_image,
+                        display_w,
+                        display_h,
+                        pal,
+                    ))
+                } else {
+                    stage.child(img(base_image).w(px(display_w)).h(px(display_h)))
+                }
+            })
             .child(bounds_tracker)
-            .when_some(split_layer, gpui::ParentElement::child)
             .children(overlays)
             .when_some(scanline, gpui::ParentElement::child)
             .when_some(drag_preview, gpui::ParentElement::child)
@@ -2972,7 +3095,7 @@ impl KakusuWorkspace {
         if self.view_mode == ViewMode::Split {
             return base
                 .text_color(pal.text_secondary)
-                .child("Drag divider left or right to compare Before vs. After ·")
+                .child("Drag to compare · Flick to an edge · Arrow keys adjust 10% ·")
                 .child(Self::render_kbd("B", pal))
                 .child("Exit Split");
         }
@@ -2994,9 +3117,9 @@ impl KakusuWorkspace {
                     "Skipped · Click to re-hide"
                 }
             } else if det.enabled {
-                "Click to skip · Right-click to allowlist"
+                "Click to skip · Right-click for exceptions"
             } else {
-                "Skipped · Click to re-hide · Right-click to allowlist"
+                "Skipped · Click to re-hide · Right-click for exceptions"
             };
 
             return base
@@ -3234,8 +3357,11 @@ impl KakusuWorkspace {
     }
 
     fn format_status_summary(&self, session: &LoadedImage) -> String {
-        if self.is_scanning {
-            return "Scanning…".to_string();
+        match self.scan {
+            ScanState::Pending => return "Scanning…".into(),
+            ScanState::Failed => return "Scan failed".into(),
+            ScanState::Reviewed => return "Manually reviewed".into(),
+            ScanState::Ready | ScanState::Empty => {}
         }
         let enabled_count = session.detections.iter().filter(|d| d.enabled).count();
         let total_count = session.detections.len();
@@ -3280,10 +3406,10 @@ impl KakusuWorkspace {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(
-                                if self.is_scanning {
-                                    pal.accent
-                                } else {
+                                if self.scan == ScanState::Ready {
                                     pal.jade
+                                } else {
+                                    pal.accent
                                 },
                             ))
                             .child(status_summary),
@@ -3296,7 +3422,47 @@ impl KakusuWorkspace {
             .into_any_element()
     }
 
-    fn render_bottom_actions(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn render_failed_actions(pal: &Palette, cx: &Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .id("manual-review")
+                    .cursor_pointer()
+                    .rounded(px(6.0))
+                    .px_3()
+                    .py_2()
+                    .bg(pal.bg_elevated)
+                    .hover(|s| s.bg(pal.bg_hover))
+                    .text_size(px(12.0))
+                    .child("Confirm manual review")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.confirm_manual_review(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("retry-scan")
+                    .cursor_pointer()
+                    .rounded(px(6.0))
+                    .px_3()
+                    .py_2()
+                    .bg(pal.accent)
+                    .hover(|s| s.bg(pal.accent_hover))
+                    .text_color(pal.accent_text)
+                    .text_size(px(12.0))
+                    .child("Retry scan")
+                    .on_click(cx.listener(|this, _, window, cx| this.retry_scan(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_bottom_actions(&self, pal: &Palette, cx: &Context<Self>) -> AnyElement {
+        if self.scan == ScanState::Failed {
+            return Self::render_failed_actions(pal, cx);
+        }
         let copied = self.copied_confirm;
 
         div()
@@ -3360,11 +3526,14 @@ impl KakusuWorkspace {
                     ))
                     .child(if copied {
                         "Copied clean PNG"
+                    } else if self.scan == ScanState::Reviewed {
+                        "Copy reviewed image"
                     } else {
                         "Copy clean image"
                     })
                     .when(!copied, |this| this.child(Self::render_kbd_on_accent("⏎"))),
             )
+            .into_any_element()
     }
 
     fn render_floating_toast(toast: &Toast, pal: &Palette) -> impl IntoElement {
@@ -4020,17 +4189,17 @@ impl KakusuWorkspace {
         .on_action(cx.listener(|this, _: &Redo, window, cx| {
             this.handle_redo(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
+        .on_action(cx.listener(|this, _: &TogglePreview, window, cx| {
             if this.session.is_some() {
                 let next = match this.view_mode {
                     ViewMode::Original => ViewMode::Redacted,
                     ViewMode::Redacted | ViewMode::Split => ViewMode::Original,
                 };
-                this.handle_set_view_mode(next, cx);
+                this.handle_set_view_mode(next, window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| {
-            this.handle_toggle_split(cx);
+        .on_action(cx.listener(|this, _: &ToggleSplit, window, cx| {
+            this.handle_toggle_split(window, cx);
         }))
         .on_action(cx.listener(|this, _: &ToggleOverlays, _, cx| {
             this.handle_toggle_overlays(cx);
@@ -4062,6 +4231,11 @@ impl KakusuWorkspace {
 impl Render for KakusuWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = Palette::for_mode(self.config.theme);
+        if self.view_mode == ViewMode::Split
+            && self.compare.advance(Instant::now(), cx.reduce_motion())
+        {
+            window.request_animation_frame();
+        }
         let body = if let Some(session) = self.session.as_ref() {
             self.render_working_canvas(session, &pal, window, cx)
                 .into_any_element()
@@ -4072,6 +4246,39 @@ impl Render for KakusuWorkspace {
         let root = div()
             .key_context("KakusuWorkspace")
             .track_focus(&self.focus_handle)
+            .tab_group()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if this.view_mode != ViewMode::Split
+                    || this.settings_open
+                    || key.modifiers.modified()
+                {
+                    return;
+                }
+                let step = match key.key.as_str() {
+                    "tab" => {
+                        window.focus_next(cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "left" => -0.1,
+                    "right" => 0.1,
+                    _ => return,
+                };
+                this.nudge_split(step, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.compare.held() {
+                        this.compare.release(Instant::now());
+                        cx.notify();
+                    }
+                }),
+            )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_external_drop(paths, window, cx);
             }))
@@ -4109,5 +4316,51 @@ impl Render for KakusuWorkspace {
             .when_some(self.toast.as_ref(), |this, toast| {
                 this.child(Self::render_floating_toast(toast, &pal))
             })
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::{Exception, ScanState};
+
+    #[test]
+    fn pending_and_failed_scans_block_all_exports_until_reviewed() {
+        let mut state = ScanState::Pending;
+        for automatic in [false, true] {
+            assert!(ScanState::Empty.export_error(automatic).is_some());
+            assert!(state.export_error(automatic).is_some());
+        }
+        assert!(state.finish(7, 7, false));
+        assert!(state.export_error(true).is_some());
+        assert!(state.export_error(false).is_some());
+        state.confirm_review(7, 6);
+        assert_eq!(state, ScanState::Failed);
+        state.confirm_review(7, 7);
+        assert!(state.export_error(true).is_some());
+        assert!(state.export_error(false).is_none());
+        state.edited();
+        assert!(state.export_error(false).is_some());
+    }
+
+    #[test]
+    fn stale_results_cannot_unlock_new_scan_or_overwrite_retry() {
+        let mut state = ScanState::Pending;
+        assert!(!state.finish(5, 4, true));
+        state.confirm_review(5, 5);
+        assert_eq!(state, ScanState::Pending);
+        assert!(state.finish(5, 5, true));
+        assert!(!state.finish(5, 4, false));
+        state.edited();
+        assert!(state.export_error(false).is_none());
+        assert!(state.export_error(true).is_none());
+    }
+
+    #[test]
+    fn only_explicit_permanent_exception_can_persist() {
+        for answer in [None, Some(0), Some(3), Some(usize::MAX)] {
+            assert_eq!(Exception::from_answer(answer), Exception::Cancel);
+        }
+        assert_eq!(Exception::from_answer(Some(1)), Exception::SkipOnce);
+        assert_eq!(Exception::from_answer(Some(2)), Exception::Always);
     }
 }

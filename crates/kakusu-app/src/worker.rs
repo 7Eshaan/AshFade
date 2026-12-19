@@ -164,10 +164,7 @@ impl OcrEngineHandle {
                     if engine_kind == OcrEngineKind::AppleVision {
                         return Err(anyhow!("Apple Vision OCR failed: {err}"));
                     }
-                    tracing::warn!(
-                        ?err,
-                        "Apple Vision OCR failed; falling back to pure-Rust ocrs"
-                    );
+                    tracing::warn!("Apple Vision OCR failed, falling back to pure-Rust ocrs");
                 }
             }
         }
@@ -189,8 +186,7 @@ impl OcrEngineHandle {
 pub(crate) struct ScanResult {
     pub(crate) ocr: OcrOutput,
     pub(crate) detections: Vec<Detection>,
-    /// In-memory-only map from detection bounding box to its matched OCR text,
-    /// used exclusively for one-click right-click allowlisting (never logged or serialized).
+    /// Only unambiguous matches may be saved after explicit user confirmation.
     pub(crate) matched_texts: HashMap<BBox, String>,
     /// Human-readable label of the offline OCR backend that produced this scan.
     pub(crate) backend_name: &'static str,
@@ -230,9 +226,8 @@ pub(crate) fn run_detectors_on_ocr(
 
     let detections = index.locate(&matches, padding_px, image_width, image_height);
 
-    // Map each located box back to its highest-confidence matched token strictly in memory
-    // so users can right-click false positives to add them to the allowlist.
-    let mut matched_texts: HashMap<BBox, String> = HashMap::new();
+    // Merged boxes can cover several values. Never pick one by detector order.
+    let mut candidates: HashMap<BBox, Option<&str>> = HashMap::new();
     for m in &matches {
         let Some(slice) = index.text.get(m.span.clone()) else {
             continue;
@@ -248,17 +243,26 @@ pub(crate) fn run_detectors_on_ocr(
             image_height,
         );
         for single in located {
-            if let Some(target) = detections
+            for target in detections
                 .iter()
-                .find(|d| boxes_intersect(d.rect, single.rect))
+                .filter(|d| boxes_intersect(d.rect, single.rect))
             {
-                matched_texts
+                candidates
                     .entry(target.rect)
-                    .or_insert_with(|| trimmed.to_owned());
+                    .and_modify(|value| {
+                        if *value != Some(trimmed) {
+                            *value = None;
+                        }
+                    })
+                    .or_insert(Some(trimmed));
             }
         }
     }
 
+    let matched_texts = candidates
+        .into_iter()
+        .filter_map(|(rect, value)| Some((rect, value?.to_owned())))
+        .collect();
     (detections, matched_texts)
 }
 
@@ -295,7 +299,8 @@ pub(crate) fn rgb_to_render_image(rgb: &RgbImage) -> Arc<RenderImage> {
 mod tests {
     use std::time::Duration;
 
-    use super::OcrEngineHandle;
+    use super::{OcrEngineHandle, run_detectors_on_ocr};
+    use kakusu_core::{Allowlist, BBox, OcrOutput, Preset, TextLine, Word};
 
     #[test]
     fn ocr_engine_handle_warms_unloads_when_idle_and_reloads() {
@@ -310,5 +315,38 @@ mod tests {
         // Re-acquiring reloads cleanly in ~10 ms.
         handle.warm();
         assert!(handle.unload_if_idle(Duration::ZERO));
+    }
+
+    #[test]
+    fn merged_findings_cannot_allowlist_an_arbitrary_token() {
+        let bbox = BBox::new(10, 10, 210, 15);
+        let ocr = OcrOutput {
+            lines: vec![TextLine {
+                bbox,
+                words: vec![
+                    Word::new("203.0.113.42", BBox::new(10, 10, 100, 15)),
+                    Word::new("198.51.100.77", BBox::new(120, 10, 100, 15)),
+                ],
+            }],
+        };
+        let detect = |padding| {
+            run_detectors_on_ocr(
+                &ocr,
+                240,
+                40,
+                Preset::Balanced,
+                &[],
+                &[],
+                &Allowlist::default(),
+                padding,
+            )
+        };
+        let (separate, values) = detect(0);
+        assert_eq!(separate.len(), 2);
+        assert_eq!(values[&separate[0].rect], "203.0.113.42");
+        assert_eq!(values[&separate[1].rect], "198.51.100.77");
+        let (merged, values) = detect(8);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(values.len(), 0);
     }
 }

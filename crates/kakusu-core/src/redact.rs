@@ -6,10 +6,9 @@
 //!
 //! **Kakusu destroys the original pixels before rendering any visual effect:**
 //! every style synthesizes the replacement region strictly from the *surrounding
-//! context ring outside the bounding box* (zero interior secret pixels are ever
-//! sampled), then applies cosmetic styling (frosted blur, coarse mosaic cells,
-//! solid bar, or category label chip) on top. Mutual information between the
-//! original secret glyphs and the redacted box is mathematically zero.
+//! context ring*, excluding every enabled box before reading pixels. For fixed
+//! boxes and classifications, changing any pixels inside their union cannot
+//! influence the output. Detection coverage is a separate concern.
 
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage};
@@ -50,20 +49,32 @@ pub fn redact_in_place(image: &mut RgbImage, detections: &[Detection], style: Re
         return;
     }
 
-    // Snapshot the untouched source so overlapping boxes never read half-redacted borders.
-    let source = image.clone();
-
-    for detection in detections.iter().filter(|d| d.enabled) {
-        let rect = clamp_box(detection.rect, img_w, img_h);
-        if rect.width == 0 || rect.height == 0 {
-            continue;
-        }
-
+    // All writes stay inside this union. Excluding it from every read also
+    // makes previously drawn pills invisible to later palettes, without a copy.
+    let regions: Vec<_> = detections
+        .iter()
+        .filter(|d| d.enabled)
+        .map(|d| (clamp_box(d.rect, img_w, img_h), d.kind))
+        .filter(|(r, _)| r.width > 0 && r.height > 0)
+        .collect();
+    let mut neighbors = Vec::new();
+    for &(rect, kind) in &regions {
+        let outer = rect.padded(RING, img_w, img_h);
+        neighbors.clear();
+        neighbors.extend(regions.iter().filter_map(|&(r, _)| {
+            (r != rect
+                && r.x < outer.right()
+                && outer.x < r.right()
+                && r.y < outer.bottom()
+                && outer.y < r.bottom())
+            .then_some(r)
+        }));
+        let palette = sample_border_palette(image, rect, &neighbors);
         match style {
-            RedactionStyle::Blur => apply_irreversible_blur(&source, image, rect),
-            RedactionStyle::Pixelate => apply_irreversible_pixelate(&source, image, rect),
-            RedactionStyle::Solid => apply_solid(&source, image, rect),
-            RedactionStyle::Label => apply_label(&source, image, rect, detection.kind),
+            RedactionStyle::Blur => apply_irreversible_blur(palette, image, rect),
+            RedactionStyle::Pixelate => apply_irreversible_pixelate(palette, image, rect),
+            RedactionStyle::Solid => apply_solid(palette, image, rect),
+            RedactionStyle::Label => apply_label(palette, image, rect, kind),
         }
     }
 }
@@ -93,19 +104,33 @@ struct BorderPalette {
     mean: [f32; 3],
 }
 
-fn sample_border_palette(src: &RgbImage, rect: BBox) -> BorderPalette {
+const RING: u32 = 3;
+
+fn sample_border_palette(src: &RgbImage, rect: BBox, neighbors: &[BBox]) -> BorderPalette {
     let (img_w, img_h) = src.dimensions();
     let x0 = rect.x;
     let y0 = rect.y;
     let x1 = rect.right().min(img_w);
     let y1 = rect.bottom().min(img_h);
 
-    let ring = 3u32;
-
-    let top = average_region(src, x0, y0.saturating_sub(ring), x1, y0);
-    let bottom = average_region(src, x0, y1, x1, y1.saturating_add(ring).min(img_h));
-    let left = average_region(src, x0.saturating_sub(ring), y0, x0, y1);
-    let right = average_region(src, x1, y0, x1.saturating_add(ring).min(img_w), y1);
+    let top = average_region(src, neighbors, x0, y0.saturating_sub(RING), x1, y0);
+    let bottom = average_region(
+        src,
+        neighbors,
+        x0,
+        y1,
+        x1,
+        y1.saturating_add(RING).min(img_h),
+    );
+    let left = average_region(src, neighbors, x0.saturating_sub(RING), y0, x0, y1);
+    let right = average_region(
+        src,
+        neighbors,
+        x1,
+        y0,
+        x1.saturating_add(RING).min(img_w),
+        y1,
+    );
 
     let mut sum = [0.0f32; 3];
     let mut count = 0.0f32;
@@ -119,7 +144,7 @@ fn sample_border_palette(src: &RgbImage, rect: BBox) -> BorderPalette {
     let fallback = if count > 0.0 {
         [sum[0] / count, sum[1] / count, sum[2] / count]
     } else {
-        // Entire image is covered by the box; use neutral slate.
+        // No safe pixels on any side. Use neutral slate.
         [28.0, 32.0, 40.0]
     };
 
@@ -132,7 +157,14 @@ fn sample_border_palette(src: &RgbImage, rect: BBox) -> BorderPalette {
     }
 }
 
-fn average_region(src: &RgbImage, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<[f32; 3]> {
+fn average_region(
+    src: &RgbImage,
+    neighbors: &[BBox],
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> Option<[f32; 3]> {
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
@@ -142,6 +174,12 @@ fn average_region(src: &RgbImage, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<
     let mut count = 0u64;
     for y in y0..y1 {
         for x in x0..x1 {
+            if neighbors
+                .iter()
+                .any(|r| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+            {
+                continue;
+            }
             let rgb = src.get_pixel(x, y).0;
             sum_r += u64::from(rgb[0]);
             sum_g += u64::from(rgb[1]);
@@ -168,8 +206,7 @@ fn bilinear_border_color(palette: &BorderPalette, u: f32, v: f32) -> [f32; 3] {
 
 /// Synthesizes a frosted, context-blended replacement strictly from outside border pixels,
 /// then applies a 2-pass separable box blur for visual polish. Zero interior pixels are read.
-fn apply_irreversible_blur(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
-    let palette = sample_border_palette(src, rect);
+fn apply_irreversible_blur(palette: BorderPalette, dst: &mut RgbImage, rect: BBox) {
     let w = rect.width as usize;
     let h = rect.height as usize;
 
@@ -289,8 +326,7 @@ fn box_blur_vertical(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize,
 }
 
 /// Synthesizes large coarse mosaic cells strictly from surrounding border context.
-fn apply_irreversible_pixelate(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
-    let palette = sample_border_palette(src, rect);
+fn apply_irreversible_pixelate(palette: BorderPalette, dst: &mut RgbImage, rect: BBox) {
     let cell = (rect.height / 2).clamp(8, 24);
     let wf = rect.width.saturating_sub(1).max(1) as f32;
     let hf = rect.height.saturating_sub(1).max(1) as f32;
@@ -347,8 +383,7 @@ impl XorMix for u32 {
 }
 
 /// Renders an opaque adaptive-contrast rounded bar with subtle editorial sheen.
-fn apply_solid(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
-    let palette = sample_border_palette(src, rect);
+fn apply_solid(palette: BorderPalette, dst: &mut RgbImage, rect: BBox) {
     let luma = 0.299 * palette.mean[0] + 0.587 * palette.mean[1] + 0.114 * palette.mean[2];
     let fill = if luma < 128.0 {
         Rgb([30, 31, 29])
@@ -366,8 +401,7 @@ fn apply_solid(src: &RgbImage, dst: &mut RgbImage, rect: BBox) {
 
 /// Renders an editorial color-coded rounded pill chip with anti-aliased vector typography
 /// (`API KEY`, `SECRET`, `EMAIL`, `QR CODE`, etc.). Zero interior pixels are ever read.
-fn apply_label(src: &RgbImage, dst: &mut RgbImage, rect: BBox, kind: SecretKind) {
-    let palette = sample_border_palette(src, rect);
+fn apply_label(palette: BorderPalette, dst: &mut RgbImage, rect: BBox, kind: SecretKind) {
     let (fill, border, text_color) = label_colors(kind);
     fill_rounded_pill(dst, rect, &palette, fill, border);
 
@@ -533,17 +567,135 @@ mod tests {
         img
     }
 
+    const STYLES: [RedactionStyle; 4] = [
+        RedactionStyle::Blur,
+        RedactionStyle::Pixelate,
+        RedactionStyle::Solid,
+        RedactionStyle::Label,
+    ];
+
+    fn detection(rect: BBox, kind: SecretKind) -> Detection {
+        Detection {
+            rect,
+            kind,
+            enabled: true,
+            confidence: Confidence::High,
+            reason: String::new(),
+        }
+    }
+
+    // Parse chunk boundaries. Searching the compressed bytes for strings can
+    // mistake part of a pixel stream for metadata or miss a new ancillary chunk.
+    fn assert_clean_png(bytes: &[u8], image: &RgbImage) {
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let mut rest = &bytes[8..];
+        let mut chunks = Vec::new();
+        while !rest.is_empty() {
+            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            chunks.push(&rest[4..8]);
+            rest = &rest[12 + length..]; // length, type, data, CRC
+        }
+        let [header, data @ .., end] = chunks.as_slice() else {
+            panic!("incomplete PNG")
+        };
+        assert_eq!(*header, b"IHDR");
+        assert!(!data.is_empty() && data.iter().all(|chunk| *chunk == b"IDAT"));
+        assert_eq!(*end, b"IEND");
+        let decoded = image::load_from_memory(bytes).unwrap();
+        assert_eq!(decoded.color(), image::ColorType::Rgb8);
+        assert_eq!(&decoded.into_rgb8(), image);
+    }
+
     #[test]
     fn clean_png_contains_no_metadata_chunks() {
-        let img = RgbImage::from_pixel(32, 16, Rgb([10, 20, 30]));
-        let bytes = encode_clean_png(&img).expect("clean PNG encodes");
-        // PNG signature + verify no EXIF / tEXt / iTXt / zTXt chunk markers appear.
-        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-        for forbidden in [b"eXIf", b"tEXt", b"iTXt", b"zTXt"] {
+        let area = BBox::new(106, 26, 144, 26);
+        for style in STYLES {
+            let mut image = render_string_in_box("fake_test", area);
+            redact_in_place(&mut image, &[detection(area, SecretKind::ApiKey)], style);
+            assert_clean_png(&encode_clean_png(&image).unwrap(), &image);
+        }
+    }
+
+    fn assert_union_independent(boxes: &[Detection], seed: u8) {
+        let a = RgbImage::from_fn(64, 40, |x, y| Rgb([x as u8, seed, y as u8]));
+        let mut b = a.clone();
+        let covered = |x, y| {
+            boxes.iter().any(|d| {
+                let r = d.rect;
+                d.enabled && r.x <= x && x < r.right() && r.y <= y && y < r.bottom()
+            })
+        };
+        for (x, y, pixel) in b.enumerate_pixels_mut() {
+            if covered(x, y) {
+                *pixel = Rgb([255 - x as u8, !seed, 255 - y as u8]);
+            }
+        }
+        for style in STYLES {
+            let (mut first, mut second) = (a.clone(), b.clone());
+            redact_in_place(&mut first, boxes, style);
+            redact_in_place(&mut second, boxes, style);
             assert!(
-                !bytes.windows(4).any(|w| w == forbidden),
-                "unexpected metadata chunk {forbidden:?} in clean PNG"
+                first == second,
+                "interior affected {style:?} with {boxes:?}"
             );
+            for (x, y, pixel) in first.enumerate_pixels() {
+                if !covered(x, y) {
+                    assert_eq!(pixel, a.get_pixel(x, y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjacent_nested_overlapping_and_edge_boxes_exclude_every_enabled_region() {
+        let mut boxes = vec![
+            detection(BBox::new(0, 0, 24, 28), SecretKind::Manual),
+            detection(BBox::new(24, 0, 25, 22), SecretKind::QrCode),
+            detection(BBox::new(4, 5, 16, 17), SecretKind::Email),
+            detection(BBox::new(20, 12, 26, 28), SecretKind::ApiKey),
+            detection(BBox::new(51, 2, u32::MAX, u32::MAX), SecretKind::Token),
+        ];
+        assert_union_independent(&boxes, 100);
+        boxes.reverse();
+        assert_union_independent(&boxes, 123);
+        boxes.push(detection(BBox::new(0, 0, 64, 40), SecretKind::Manual));
+        assert_union_independent(&boxes, 0);
+    }
+
+    #[test]
+    fn surrounded_box_uses_neutral_palette_and_disabled_neighbors_are_ignored() {
+        let r = BBox::new(16, 0, 32, 40);
+        let mut boxes = vec![
+            detection(r, SecretKind::Manual),
+            detection(BBox::new(0, 0, 16, 40), SecretKind::QrCode),
+            detection(BBox::new(48, 0, 16, 40), SecretKind::Token),
+        ];
+        let image = RgbImage::from_pixel(64, 40, Rgb([255, 255, 255]));
+        let mut output = image.clone();
+        redact_in_place(&mut output, &boxes, RedactionStyle::Solid);
+        assert_eq!(*output.get_pixel(16, 0), Rgb([28, 32, 40]));
+        boxes[1].enabled = false;
+        boxes[2].enabled = false;
+        let mut output = image.clone();
+        let mut single = image;
+        redact_in_place(&mut output, &boxes, RedactionStyle::Blur);
+        redact_in_place(&mut single, &boxes[..1], RedactionStyle::Blur);
+        assert_eq!(output, single);
+    }
+
+    proptest! {
+        #[test]
+        fn changing_pixels_across_random_unions_preserves_the_output(
+            rects in prop::collection::vec((0..65u32,0..41u32,0..40u32,0..32u32,any::<bool>()), 1..8),
+            seed in any::<u8>(),
+        ) {
+            let mut boxes = vec![detection(BBox::new(12, 10, 32, 20), SecretKind::ApiKey)];
+            for (x,y,w,h,enabled) in rects {
+                let mut d = detection(BBox::new(x,y,w,h), SecretKind::Manual);
+                d.enabled = enabled;
+                boxes.push(d);
+            }
+            assert_union_independent(&boxes, seed);
         }
     }
 

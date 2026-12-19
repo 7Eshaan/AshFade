@@ -8,13 +8,16 @@
 //!   if an app copies both text and an image, GPUI returns only text; falling back to
 //!   `arboard` recovers the image cleanly.
 //! - Linux: GPUI 0.3.0 does not implement `ClipboardEntry::Image` writes on Wayland/X11,
-//!   so `write_image` uses `arboard` on Linux. Note that on X11/Wayland without a clipboard
+//!   so `publish` uses `arboard` on Linux. Note that on X11/Wayland without a clipboard
 //!   manager, clipboard contents live only while Kakusu stays running.
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use std::borrow::Cow;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+
+use crate::KakusuRuntime;
 
 use anyhow::{Context, Result, anyhow};
 use gpui::{App, ClipboardEntry};
@@ -23,7 +26,7 @@ use gpui::{ClipboardItem, Image as GpuiImage, ImageFormat};
 use image::RgbImage;
 
 /// Reads an image from the system clipboard using GPUI native first, then `arboard`.
-pub(crate) fn read_image(cx: &App) -> Result<RgbImage> {
+fn read_image(cx: &App) -> Result<RgbImage> {
     // 1. Try GPUI's native clipboard first.
     if let Some(item) = cx.read_from_clipboard() {
         for entry in item.entries() {
@@ -37,7 +40,7 @@ pub(crate) fn read_image(cx: &App) -> Result<RgbImage> {
                 ClipboardEntry::ExternalPaths(paths) => {
                     for path in paths.paths() {
                         if let Ok(img) = load_image_file(path) {
-                            tracing::debug!(?path, "loaded image from clipboard file path");
+                            tracing::debug!("loaded image from clipboard file path");
                             return Ok(img);
                         }
                     }
@@ -51,56 +54,179 @@ pub(crate) fn read_image(cx: &App) -> Result<RgbImage> {
     read_image_arboard()
 }
 
-/// Writes a clean, metadata-free redacted image to the system clipboard.
-///
-/// Uses GPUI's native PNG clipboard on macOS/Windows (preserving exact metadata-free PNG bytes)
-/// and `arboard` on Linux (where GPUI 0.3.0 does not write image clipboard entries).
-#[allow(clippy::unnecessary_wraps)] // Returns fallible Result on Linux (`arboard`).
-pub(crate) fn write_image(cx: &App, rgb: &RgbImage, clean_png_bytes: &[u8]) -> Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let gpui_img = GpuiImage::from_bytes(ImageFormat::Png, clean_png_bytes.to_vec());
-        cx.write_to_clipboard(ClipboardItem::from(ClipboardEntry::Image(gpui_img)));
-        let _ = rgb;
-        tracing::debug!(
-            bytes = clean_png_bytes.len(),
-            "wrote clean PNG to native GPUI clipboard"
-        );
-        Ok(())
+/// A clipboard origin eligible for an automatic write. Files, captures, sample
+/// images, retries and engine switches do not authorize clipboard replacement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Paste,
+    Watch,
+    Tray,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Job {
+    pub(crate) origin: Origin,
+    epoch: u64,
+    sequence: Option<u64>,
+}
+
+/// Shared across windows and the tray. Retain no clipboard pixels between jobs.
+#[derive(Default)]
+pub(crate) struct Watch {
+    epoch: u64,
+    last_seen: Option<u64>,
+    last_sequence: Option<u64>,
+}
+
+impl Watch {
+    pub(crate) fn invalidate(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (cx, clean_png_bytes);
-        write_image_arboard(rgb)
+    fn begin(&mut self, origin: Origin, image: &RgbImage, sequence: Option<u64>) -> Option<Job> {
+        self.last_sequence = sequence;
+        let key = fingerprint(image);
+        if origin != Origin::Paste && self.last_seen == Some(key) {
+            return None;
+        }
+        self.last_seen = Some(key);
+        self.invalidate();
+        Some(Job {
+            origin,
+            epoch: self.epoch,
+            sequence,
+        })
+    }
+
+    fn valid(&self, job: Job, watch: bool, auto_copy: bool, window_open: bool) -> bool {
+        job.epoch == self.epoch
+            && match job.origin {
+                Origin::Paste => auto_copy && window_open,
+                Origin::Watch => watch && window_open,
+                Origin::Tray => watch && !window_open,
+            }
     }
 }
 
-/// Computes a fast 64-bit FNV-1a fingerprint over image dimensions and sampled pixels
-/// so Auto-Watch only processes brand-new clipboard screenshots and never loops on its own output.
-pub(crate) fn image_fingerprint(rgb: &RgbImage) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mix = |h: &mut u64, byte: u8| {
-        *h ^= u64::from(byte);
-        *h = h.wrapping_mul(0x0100_0000_01b3);
+// A deduplication hint only. Authorization always compares the actual pixels.
+fn fingerprint(image: &RgbImage) -> u64 {
+    let mut hash = DefaultHasher::new();
+    image.dimensions().hash(&mut hash);
+    image.as_raw().hash(&mut hash);
+    hash.finish()
+}
+
+#[cfg(target_os = "macos")]
+fn sequence() -> Option<u64> {
+    u64::try_from(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount()).ok()
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn sequence() -> Option<u64> {
+    // SAFETY: this read-only Win32 call takes no pointers or handles.
+    let value = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    (value != 0).then_some(u64::from(value))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn sequence() -> Option<u64> {
+    None
+}
+
+pub(crate) fn arm(cx: &mut App) {
+    let last_seen = read_image(cx).ok().as_ref().map(fingerprint);
+    let watch = &mut cx.global_mut::<KakusuRuntime>().watch;
+    watch.invalidate();
+    watch.last_seen = last_seen;
+    watch.last_sequence = None;
+}
+
+pub(crate) fn read_for_scan(cx: &mut App, origin: Origin) -> Option<(RgbImage, Job)> {
+    let before = sequence();
+    // On platforms with change counters, an idle watcher needs no image decode.
+    if origin != Origin::Paste
+        && before.is_some()
+        && cx.global::<KakusuRuntime>().watch.last_sequence == before
+    {
+        return None;
+    }
+    let Ok(image) = read_image(cx) else {
+        // Text between two identical screenshots makes the second one new.
+        cx.global_mut::<KakusuRuntime>().watch.last_seen = None;
+        return None;
+    };
+    if before != sequence() {
+        return None;
+    }
+    let job = cx
+        .global_mut::<KakusuRuntime>()
+        .watch
+        .begin(origin, &image, before)?;
+    Some((image, job))
+}
+
+fn unchanged(
+    job: Job,
+    source: &RgbImage,
+    mut version: impl FnMut() -> Option<u64>,
+    read: impl FnOnce() -> Result<RgbImage>,
+) -> bool {
+    version() == job.sequence
+        && read().is_ok_and(|current| current == *source)
+        && version() == job.sequence
+}
+
+/// Final check after rendering and encoding, immediately before the OS write.
+/// GPUI/arboard do not offer an atomic compare-and-replace operation.
+#[cfg_attr(
+    any(target_os = "macos", target_os = "windows"),
+    allow(clippy::unnecessary_wraps)
+)] // Linux clipboard writes are fallible.
+pub(crate) fn publish(
+    cx: &mut App,
+    rgb: &RgbImage,
+    png: Vec<u8>,
+    automatic: Option<(Job, &RgbImage)>,
+) -> Result<bool> {
+    let output = fingerprint(rgb);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let item = ClipboardItem::from(ClipboardEntry::Image(GpuiImage::from_bytes(
+        ImageFormat::Png,
+        png,
+    )));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let (mut clipboard, item) = {
+        drop(png);
+        (
+            arboard::Clipboard::new().context("opening system clipboard")?,
+            arboard_image(rgb),
+        )
     };
 
-    for b in rgb.width().to_le_bytes() {
-        mix(&mut hash, b);
+    if let Some((job, original)) = automatic {
+        let rt = cx.global::<KakusuRuntime>();
+        if !rt.watch.valid(
+            job,
+            rt.config.auto_watch,
+            rt.config.auto_copy,
+            rt.active_window.is_some(),
+        ) || !unchanged(job, original, sequence, || read_image(cx))
+        {
+            return Ok(false);
+        }
     }
-    for b in rgb.height().to_le_bytes() {
-        mix(&mut hash, b);
-    }
-
-    let raw = rgb.as_raw();
-    // Sample up to ~4096 evenly-spaced bytes for O(1) sub-millisecond fingerprinting even on 4K images.
-    let stride = (raw.len() / 4096).max(1);
-    let mut idx = 0;
-    while idx < raw.len() {
-        mix(&mut hash, raw[idx]);
-        idx += stride;
-    }
-    hash
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    cx.write_to_clipboard(item);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    clipboard
+        .set_image(item)
+        .context("writing clean redacted image to clipboard")?;
+    let watch = &mut cx.global_mut::<KakusuRuntime>().watch;
+    watch.invalidate();
+    watch.last_seen = Some(output);
+    watch.last_sequence = None;
+    Ok(true)
 }
 
 /// Loads an image file from disk (PNG/JPEG/WebP) into RGB8.
@@ -142,19 +268,86 @@ fn read_image_arboard() -> Result<RgbImage> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn write_image_arboard(rgb: &RgbImage) -> Result<()> {
+fn arboard_image(rgb: &RgbImage) -> arboard::ImageData<'static> {
     let (width, height) = rgb.dimensions();
     let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
     for px in rgb.pixels() {
         rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
     }
-    let mut clipboard = arboard::Clipboard::new().context("opening system clipboard")?;
-    clipboard
-        .set_image(arboard::ImageData {
-            width: width as usize,
-            height: height as usize,
-            bytes: Cow::Owned(rgba),
-        })
-        .context("writing clean image to clipboard")?;
-    Ok(())
+    arboard::ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes: Cow::Owned(rgba),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Origin, Watch, fingerprint, unchanged};
+    use image::RgbImage;
+
+    #[test]
+    fn rejects_changed_pixel_text_or_unreadable_clipboard_for_every_origin() {
+        let original = RgbImage::new(300, 200);
+        let mut newer = original.clone();
+        // Same dimensions and identical old sampled positions.
+        newer.as_mut()[1] = 1;
+        assert_ne!(fingerprint(&original), fingerprint(&newer));
+        for origin in [Origin::Paste, Origin::Watch, Origin::Tray] {
+            let job = Watch::default().begin(origin, &original, None).unwrap();
+            assert!(unchanged(job, &original, || None, || Ok(original.clone())));
+            assert!(!unchanged(job, &original, || None, || Ok(newer.clone())));
+            assert!(!unchanged(
+                job,
+                &original,
+                || None,
+                || anyhow::bail!("text only")
+            ));
+        }
+    }
+
+    #[test]
+    fn native_sequence_rejects_aba_and_changes_during_final_read() {
+        let a = RgbImage::new(4, 4);
+        let job = Watch::default().begin(Origin::Tray, &a, Some(7)).unwrap();
+        assert!(unchanged(job, &a, || Some(7), || Ok(a.clone())));
+        assert!(!unchanged(job, &a, || Some(9), || Ok(a.clone())));
+        let mut versions = [7, 8].into_iter();
+        assert!(!unchanged(job, &a, || versions.next(), || Ok(a.clone())));
+    }
+
+    #[test]
+    fn automatic_writes_require_the_same_window_preferences_and_epoch() {
+        let a = RgbImage::new(4, 4);
+        for origin in [Origin::Paste, Origin::Watch, Origin::Tray] {
+            let mut watch = Watch::default();
+            let job = watch.begin(origin, &a, None).unwrap();
+            let window = origin != Origin::Tray;
+            assert!(watch.valid(job, true, true, window));
+            assert!(!watch.valid(job, true, true, !window));
+            assert!(!watch.valid(
+                job,
+                origin == Origin::Paste,
+                origin != Origin::Paste,
+                window
+            ));
+            // Off then on, or a scan preference change, cannot revive old jobs.
+            watch.invalidate();
+            assert!(!watch.valid(job, true, true, window));
+        }
+    }
+
+    #[test]
+    fn duplicate_polls_are_ignored_and_only_latest_job_can_publish() {
+        let mut watch = Watch::default();
+        let a = RgbImage::new(4, 4);
+        let b = RgbImage::new(5, 4);
+        let job_a = watch.begin(Origin::Watch, &a, None).unwrap();
+        assert!(watch.begin(Origin::Watch, &a, None).is_none());
+        let job_b = watch.begin(Origin::Watch, &b, None).unwrap();
+        assert!(!watch.valid(job_a, true, true, true));
+        assert!(watch.valid(job_b, true, true, true));
+        assert!(watch.begin(Origin::Paste, &b, None).is_some());
+        assert!(!watch.valid(job_b, true, true, true));
+    }
 }

@@ -70,9 +70,13 @@ fn cli_pipe_stdin_to_stdout_produces_clean_png() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
-    for forbidden in [b"eXIf", b"tEXt", b"iTXt", b"zTXt"] {
-        assert!(!output.stdout.windows(4).any(|w| w == forbidden));
+    let mut chunks = &output.stdout[8..];
+    while !chunks.is_empty() {
+        let len = u32::from_be_bytes(chunks[..4].try_into().unwrap()) as usize;
+        assert!(matches!(&chunks[4..8], b"IHDR" | b"IDAT" | b"IEND"));
+        chunks = &chunks[len + 12..];
     }
+    image::load_from_memory(&output.stdout).expect("decodable PNG");
 }
 
 #[test]
@@ -175,4 +179,57 @@ fn cli_apple_vision_engine_detects_all_five_fixture_secrets() {
         Some(5),
         "report={report}"
     );
+}
+
+#[test]
+fn debug_ocr_logs_do_not_contain_recognized_words() {
+    for engine in [
+        "ocrs",
+        #[cfg(target_os = "macos")]
+        "vision",
+    ] {
+        let result = Command::new(kakusu_bin())
+            .env("RUST_LOG", "kakusu_ocr=debug")
+            .args(["--engine", engine, "--json"])
+            .arg(fixture_path())
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let log = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            log.contains("OCR complete"),
+            "debug logging must actually run"
+        );
+        for canary in [
+            "AKIA",
+            "EXAMPLE",
+            "postgres",
+            "203.0.113",
+            "127.0.0.1",
+            "words=",
+        ] {
+            assert!(!log.contains(canary), "{engine} printed recognized text");
+        }
+    }
+}
+
+#[test]
+fn invalid_project_config_does_not_echo_allowlisted_values() {
+    let path = std::env::temp_dir().join(format!("kakusu-invalid-{}.toml", std::process::id()));
+    fs::File::create_new(&path)
+        .unwrap()
+        .write_all(b"[allowlist]\nexact = [\"FAKE_CANARY\", ?]\n")
+        .unwrap();
+    let result = Command::new(kakusu_bin())
+        .arg("--config")
+        .arg(&path)
+        .arg("--json")
+        .arg(fixture_path())
+        .output();
+    fs::remove_file(path).unwrap();
+    let output = result.unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("near line 2"));
+    assert!(!error.contains("FAKE_CANARY"));
 }

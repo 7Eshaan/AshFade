@@ -153,13 +153,7 @@ impl OcrsBackend {
         // Keep reading order deterministic (top-to-bottom, then left-to-right).
         lines.sort_by_key(|line| (line.bbox.y, line.bbox.x));
 
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            for (idx, line) in lines.iter().enumerate() {
-                let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
-                tracing::debug!(line = idx, ?words, bbox = ?line.bbox, "ocr line");
-            }
-        }
-
+        tracing::debug!(line_count = lines.len(), "OCR complete");
         Ok(OcrOutput { lines })
     }
 }

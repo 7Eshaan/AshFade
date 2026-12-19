@@ -143,7 +143,7 @@ const SVG_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" 
 
 const SVG_MINUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"##;
 
-const SVG_SPLIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 7-5 5 5 5"/><path d="m15 7 5 5-5 5"/></svg>"##;
+const SVG_SPLIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4 1 8l4 4M11 4l4 4-4 4"/></svg>"##;
 
 /// Kakusu "Viewfinder Seal" mark — Layer 1 (four precision ivory viewfinder corner brackets).
 const SVG_LOGO_FRAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M4.1 8.5V5.7A1.6 1.6 0 0 1 5.7 4.1h2.8"/><path d="M15.5 4.1h2.8a1.6 1.6 0 0 1 1.6 1.6v2.8"/><path d="M4.1 15.5v2.8a1.6 1.6 0 0 0 1.6 1.6h2.8"/><path d="M15.5 19.9h2.8a1.6 1.6 0 0 0 1.6-1.6v-2.8"/></svg>"##;

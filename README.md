@@ -113,9 +113,10 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `Enter` / `Shift+Enter` | Irreversibly redact & copy clean, metadata-free PNG to clipboard (`Shift+Enter` copies & hides Kakusu immediately) |
 | `1` / `2` / `3` / `4` | Switch redaction style (`Blur` / `Pixelate` / `Solid` / `Label`) |
 | `Space` | Toggle Before (original) / After (redacted) |
-| `B` | Toggle draggable Before / After split-screen slider |
+| `B` | Toggle Split. Click to glide, drag to compare, or flick to either edge. |
+| `←` / `→` in Split | Move the divider by 10 percentage points. Copy and Save always use the redacted image. |
 | `H` | Show / hide detection overlay outlines for a pure clean preview |
-| `Click box` | Toggle an individual detection on/off (hover to inspect *why* it was flagged; `Right-click` to add false positives to your allowlist) |
+| `Click box` | Toggle a detection, hover for the reason, or right-click a text finding for exception options |
 | `Drag on image` | Add a manual redaction region (`Right-click` to delete) |
 | `⌘Z` / `⌘⇧Z` | Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z` on Windows/Linux) |
 | `⌘S` / `Ctrl+S` | Save clean metadata-free PNG to disk |
@@ -125,7 +126,11 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, Regional PII packs, padding, Allowlist) |
 | `Esc` | Close settings / clear screenshot from memory (press again to hide window to menu bar / Dock; `⌘Q` / `Ctrl+Q` quits) |
 
-**Auto-Watch mode (opt-in):** Toggle **`Auto-Watch`** in the header (or the system tray menu). Whenever you take a screenshot to your clipboard, Kakusu automatically scans it in the background, replaces the clipboard with the clean redacted PNG if secrets are found, and draws a jade **✓** seal in the system tray.
+**Auto-Watch** is opt-in from the header or tray. When a new clipboard image contains findings, Kakusu tries to replace it with a redacted image. The jade checkmark signals a completed copy. **Auto-Copy on paste** applies only to pasted images. Both recheck the clipboard and active settings before writing. Another app can still change the clipboard between the final check and the write.
+
+**If scanning fails**, Copy, Copy & Hide and Save stay blocked. Retry the scan or check the entire image, draw any missing boxes and confirm manual review. Editing the reviewed redactions requires another confirmation. A failed scan never triggers automatic copying.
+
+**Right-click a text finding** to choose **Skip once** for this image. For a single recognized value, **Always allow** saves that value in plain text in your local `config.toml` and leaves it visible in future scans. You can remove saved exceptions in Settings.
 
 ### CLI (`kakusu`)
 
@@ -223,7 +228,7 @@ Nothing leaves your machine — ever. Don't take our word for it; verify it your
    # Linux syscall audit:
    strace -e trace=network kakusu in.png -o out.png
    ```
-5. **Zero disk writes & metadata-free output**: Screenshots stay in RAM (`Esc` drops GPU textures and clears buffers). Exported PNGs are freshly encoded with zero EXIF, `tEXt`, `iTXt`, or `zTXt` chunks.
+5. **Local processing and clean exports.** Kakusu keeps screenshots in memory unless you save an image. Preferences and permanent exceptions are stored locally. OCR debug logs omit recognized words. Exported PNGs contain only the header, image data and end marker.
 
 ---
 
@@ -233,12 +238,12 @@ Traditional screenshot blur and pixelation apply a filter directly over the orig
 
 Kakusu **never samples interior secret pixels** when rendering a redacted region:
 
-1. Sample only the **outside border ring** around each detection box.
-2. Synthesize the replacement strictly from bilinear border interpolation + coordinate-only texture (zero bits of original glyph information enter the buffer).
+1. Sample the outside border of each box, skipping pixels inside **every enabled box**, including manual and QR regions. Use a neutral color if no safe pixels are available.
+2. Synthesize a replacement from the safe colors and pixel coordinates.
 3. Apply cosmetic frosted blur, coarse mosaic cells, adaptive solid bar, or color-coded category label chips on top.
 4. Encode a fresh metadata-free PNG.
 
-This guarantee is enforced in CI by a **`proptest` property test** ([`crates/kakusu-core/src/redact.rs`](crates/kakusu-core/src/redact.rs)) that renders arbitrary pairs of distinct secret strings into the same bounding box, redacts both across all four styles (`Blur`, `Pixelate`, `Solid`, `Label`), and asserts their outputs are indistinguishable (`max_channel_diff <= 1`).
+[Property tests](crates/kakusu-core/src/redact.rs) change the pixels inside adjacent, overlapping and nested boxes and check that the output stays identical across all four styles. They also verify that pixels outside those boxes stay unchanged. **Review the preview before sharing.** A missed or disabled finding can still be visible.
 
 ---
 

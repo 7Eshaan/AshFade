@@ -276,7 +276,12 @@ fn load_project_config(explicit: Option<&Path>) -> Result<ProjectConfig> {
 
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("reading config file {}", path.display()))?;
-    toml::from_str(&raw).with_context(|| format!("parsing TOML config {}", path.display()))
+    // A TOML parser error can quote secrets from the offending line.
+    toml::from_str(&raw).map_err(|err: toml::de::Error| {
+        let offset = err.span().map_or(0, |span| span.start);
+        let line = raw[..raw.floor_char_boundary(offset)].matches('\n').count() + 1;
+        anyhow!("invalid TOML config {} near line {line}", path.display())
+    })
 }
 
 fn build_pipeline_settings(
@@ -360,8 +365,7 @@ fn write_output_png(path: &Path, png_bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn read_clipboard_image() -> Result<RgbImage> {
-    let mut clipboard = arboard::Clipboard::new().context("opening system clipboard")?;
+fn read_clipboard_image(clipboard: &mut arboard::Clipboard) -> Result<RgbImage> {
     let img_data = clipboard
         .get_image()
         .map_err(|err| anyhow!("no image found on clipboard ({err})"))?;
@@ -388,13 +392,17 @@ fn read_clipboard_image() -> Result<RgbImage> {
         .ok_or_else(|| anyhow!("invalid RGB buffer from clipboard"))
 }
 
-fn write_clipboard_image(rgb: &RgbImage) -> Result<()> {
+fn write_clipboard_image(rgb: &RgbImage, original: &RgbImage) -> Result<()> {
     let (width, height) = rgb.dimensions();
     let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
     for px in rgb.pixels() {
         rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
     }
     let mut clipboard = arboard::Clipboard::new().context("opening system clipboard")?;
+    // OCR may take longer than the user's next copy. Check after preparing RGBA.
+    if read_clipboard_image(&mut clipboard)? != *original {
+        bail!("clipboard changed during scan, leaving it unchanged");
+    }
     clipboard
         .set_image(arboard::ImageData {
             width: width as usize,
@@ -586,7 +594,8 @@ fn run_redact(cli: &Cli) -> Result<ExitCode> {
 }
 
 fn run_redact_clipboard(cli: &Cli) -> Result<ExitCode> {
-    let image = read_clipboard_image()?;
+    let image =
+        read_clipboard_image(&mut arboard::Clipboard::new().context("opening system clipboard")?)?;
     let (width, height) = image.dimensions();
     let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
 
@@ -622,7 +631,7 @@ fn run_redact_clipboard(cli: &Cli) -> Result<ExitCode> {
             );
         }
     } else {
-        write_clipboard_image(&output.redacted)?;
+        write_clipboard_image(&output.redacted, &image)?;
         eprintln!(
             "kakusu: redacted {} item(s) in {} ms -> clipboard",
             output.detections.len(),

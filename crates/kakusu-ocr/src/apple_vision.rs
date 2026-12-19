@@ -141,13 +141,7 @@ fn run_vision_request(png_bytes: &[u8], img_w: u32, img_h: u32) -> Result<OcrOut
     let mut lines = merge_colinear_lines(lines);
     lines.sort_by_key(|line| (line.bbox.y, line.bbox.x));
 
-    if tracing::enabled!(tracing::Level::DEBUG) {
-        for (idx, line) in lines.iter().enumerate() {
-            let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
-            tracing::debug!(line = idx, ?words, bbox = ?line.bbox, "apple-vision ocr line");
-        }
-    }
-
+    tracing::debug!(line_count = lines.len(), "OCR complete");
     Ok(OcrOutput { lines })
 }
 
