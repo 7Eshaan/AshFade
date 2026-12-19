@@ -9,7 +9,12 @@
 
 #![allow(unsafe_code)]
 
+mod worker;
+
 use std::ptr;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use worker::Worker;
 
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
@@ -54,40 +59,85 @@ impl AppleVisionBackend {
     }
 }
 
+fn shared_worker() -> Result<&'static Worker, OcrError> {
+    static WORKER: OnceLock<Result<Worker, OcrError>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            Worker::start(|| {
+                let start = Instant::now();
+                // Warm-up is best-effort. A failure here does not replace a real scan.
+                if let Ok(png) = encode_frame(&RgbImage::new(64, 32))
+                    && run_vision_request(png, 64, 32).is_ok()
+                {
+                    tracing::info!(
+                        elapsed_ms = start.elapsed().as_millis(),
+                        "warmed native Apple Vision OCR engine"
+                    );
+                }
+            })
+        })
+        .as_ref()
+        .map_err(|_| OcrError::Backend("could not start Apple Vision worker".into()))
+}
+
+impl AppleVisionBackend {
+    /// Starts shared background initialization without waiting for Vision.
+    pub fn warm_up(&self) -> Result<(), OcrError> {
+        shared_worker().map(|_| ())
+    }
+
+    /// Bounds the wait for startup and native recognition together. A native
+    /// call already in progress may finish later. Its response is discarded.
+    pub fn recognize_with_timeout(
+        &self,
+        image: &RgbImage,
+        budget: Duration,
+    ) -> Result<OcrOutput, OcrError> {
+        if image.width() == 0 || image.height() == 0 {
+            return Ok(OcrOutput::default());
+        }
+        let worker = shared_worker()?;
+        crate::recognize_content(image, |frame| {
+            let (width, height) = frame.dimensions();
+            let png = encode_frame(frame)?;
+            worker.run(budget, move || run_vision_request(png, width, height))?
+        })
+    }
+}
+
 impl OcrBackend for AppleVisionBackend {
     fn name(&self) -> &'static str {
         "apple-vision"
     }
 
     fn recognize(&self, image: &RgbImage) -> Result<OcrOutput, OcrError> {
-        crate::recognize_content(image, recognize_frame)
+        self.recognize_with_timeout(image, Duration::from_secs(5))
     }
 }
 
-fn recognize_frame(image: &RgbImage) -> Result<OcrOutput, OcrError> {
-    let (orig_w, orig_h) = image.dimensions();
-    if orig_w == 0 || orig_h == 0 {
-        return Ok(OcrOutput::default());
-    }
-
-    // Fast uncompressed/fast-zlib PNG in RAM (zero temp files, zero CGDataProvider lifetimes).
-    let mut png_bytes = Vec::with_capacity((orig_w as usize) * (orig_h as usize));
-    let encoder =
-        PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, PngFilter::NoFilter);
-    encoder
-        .write_image(image.as_raw(), orig_w, orig_h, ExtendedColorType::Rgb8)
+fn encode_frame(image: &RgbImage) -> Result<Vec<u8>, OcrError> {
+    let (width, height) = image.dimensions();
+    let mut png = Vec::with_capacity(width as usize * height as usize);
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::NoFilter)
+        .write_image(image.as_raw(), width, height, ExtendedColorType::Rgb8)
         .map_err(|err| OcrError::Backend(format!("encoding frame for Apple Vision: {err}")))?;
-
-    autoreleasepool(|_| run_vision_request(&png_bytes, orig_w, orig_h))
+    Ok(png)
 }
 
-fn run_vision_request(png_bytes: &[u8], img_w: u32, img_h: u32) -> Result<OcrOutput, OcrError> {
+fn run_vision_request(png: Vec<u8>, width: u32, height: u32) -> Result<OcrOutput, OcrError> {
+    autoreleasepool(|_| {
+        let data = NSData::with_bytes(&png);
+        drop(png);
+        perform_request(&data, width, height)
+    })
+}
+
+fn perform_request(ns_data: &NSData, img_w: u32, img_h: u32) -> Result<OcrOutput, OcrError> {
     let req_cls = AnyClass::get(c"VNRecognizeTextRequest")
         .ok_or_else(|| OcrError::Backend("VNRecognizeTextRequest class not found".into()))?;
     let handler_cls = AnyClass::get(c"VNImageRequestHandler")
         .ok_or_else(|| OcrError::Backend("VNImageRequestHandler class not found".into()))?;
 
-    let ns_data = NSData::with_bytes(png_bytes);
     let empty_opts: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
 
     // SAFETY: Standard Vision.framework Objective-C initialization inside an autoreleasepool.
@@ -101,7 +151,7 @@ fn run_vision_request(png_bytes: &[u8], img_w: u32, img_h: u32) -> Result<OcrOut
     // SAFETY: `alloc` + `initWithData:options:` returns a +1 retained `VNImageRequestHandler`.
     let handler: Retained<AnyObject> = unsafe {
         let alloc: Allocated<AnyObject> = msg_send![handler_cls, alloc];
-        msg_send![alloc, initWithData: &*ns_data, options: &*empty_opts]
+        msg_send![alloc, initWithData: ns_data, options: &*empty_opts]
     };
 
     let requests = NSArray::from_retained_slice(&[Retained::clone(&request)]);

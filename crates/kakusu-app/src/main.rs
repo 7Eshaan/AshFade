@@ -15,6 +15,8 @@ mod config;
 mod desktop;
 mod history;
 mod icons;
+#[cfg(target_os = "macos")]
+mod large_alloc;
 mod theme;
 mod worker;
 mod workspace;

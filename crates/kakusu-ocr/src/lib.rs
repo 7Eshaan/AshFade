@@ -4,6 +4,8 @@
 //! embedded at compile time (`include_bytes!`) — zero runtime downloads and zero
 //! native C/ONNX runtime libraries.
 
+mod url;
+
 use image::imageops::FilterType;
 use image::{Rgb, RgbImage};
 use kakusu_core::{BBox, OcrBackend, OcrError, OcrOutput, TextLine, Word};
@@ -246,7 +248,13 @@ impl OcrBackend for OcrsBackend {
     }
 
     fn recognize(&self, image: &RgbImage) -> Result<OcrOutput, OcrError> {
-        recognize_content(image, |content| self.recognize_frame(content))
+        recognize_content(image, |content| {
+            let mut result = self.recognize_frame(content)?;
+            if self.adaptive_upscale {
+                self.retry_url_punctuation(content, &mut result);
+            }
+            Ok(result)
+        })
     }
 }
 

@@ -266,12 +266,12 @@ fn sparse_4k(backend: impl OcrBackend) {
         let region = (l + 1400, t + 820, r + 1400, b + 820);
         assert!(fully_covered(region, &boxes), "{name} missed {region:?}");
     }
-    // If the credential delimiter is unreadable, hiding the entire DSN is
-    // safer than guessing where the password ends. Track that separately.
-    let whole_dsn = boxes
-        .iter()
-        .any(|&r| intersects((1908, 1059, 2127, 1071), r));
-    eprintln!("{name}: 4K DSN host obscured = {whole_dsn}");
+    assert!(
+        boxes
+            .iter()
+            .all(|&r| !intersects((1908, 1059, 2127, 1071), r)),
+        "{name} obscured the database host"
+    );
     assert!(
         boxes
             .iter()

@@ -25,7 +25,6 @@ use gpui::{
 use image::RgbImage;
 use kakusu_core::{
     Allowlist, BBox, Confidence, Detection, OcrOutput, Preset, RedactionStyle, Region, SecretKind,
-    redact_in_place,
 };
 
 use crate::KakusuRuntime;
@@ -39,7 +38,8 @@ use crate::history::History;
 use crate::icons::{icon, paths as icon_paths};
 use crate::theme::Palette;
 use crate::worker::{
-    OcrEngineHandle, render_redacted_output, rgb_to_render_image, run_detectors_on_ocr,
+    OcrEngineHandle, render_preview, render_redacted_output, rgb_to_render_image,
+    run_detectors_on_ocr,
 };
 
 /// Initial action triggered right after opening a [`KakusuWorkspace`] window.
@@ -189,6 +189,8 @@ struct LoadedImage {
     original: Arc<RgbImage>,
     original_render: Arc<RenderImage>,
     redacted_render: Option<Arc<RenderImage>>,
+    // Reuse the full RGB working buffer across edits. Never export from it.
+    preview_scratch: RgbImage,
     ocr: Option<OcrOutput>,
     detections: Vec<Detection>,
     matched_texts: HashMap<BBox, String>,
@@ -562,6 +564,7 @@ impl KakusuWorkspace {
             original: Arc::clone(&original),
             original_render,
             redacted_render: None,
+            preview_scratch: RgbImage::default(),
             ocr: None,
             detections: Vec::new(),
             matched_texts: HashMap::new(),
@@ -620,9 +623,12 @@ impl KakusuWorkspace {
                 .background_executor()
                 .spawn(async move {
                     let scan = engine.scan(&original, &config)?;
-                    let mut preview = (*original).clone();
-                    redact_in_place(&mut preview, &scan.detections, style);
-                    let redacted_render = rgb_to_render_image(&preview);
+                    let redacted_render = render_preview(
+                        &original,
+                        &scan.detections,
+                        style,
+                        &mut RgbImage::default(),
+                    );
                     Ok::<_, anyhow::Error>((scan, redacted_render))
                 })
                 .await;
@@ -786,9 +792,12 @@ impl KakusuWorkspace {
             return;
         };
         self.scan.edited();
-        let mut preview = (*session.original).clone();
-        redact_in_place(&mut preview, &session.detections, self.config.style);
-        let new_render = rgb_to_render_image(&preview);
+        let new_render = render_preview(
+            &session.original,
+            &session.detections,
+            self.config.style,
+            &mut session.preview_scratch,
+        );
         if let Some(old) = session.redacted_render.replace(new_render) {
             cx.drop_image(old, Some(window));
         }
@@ -3605,20 +3614,10 @@ impl KakusuWorkspace {
     fn render_settings_ocr_engine(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         {
-            let using_vision = self.config.ocr_engine.prefers_apple_vision();
             let options = [
-                (
-                    OcrEngineKind::AppleVision,
-                    "Apple Vision",
-                    "Neural Engine · best accuracy",
-                    using_vision,
-                ),
-                (
-                    OcrEngineKind::Ocrs,
-                    "Pure-Rust ocrs",
-                    "Embedded ONNX · portable",
-                    !using_vision,
-                ),
+                (OcrEngineKind::Auto, "Auto", "Vision first"),
+                (OcrEngineKind::AppleVision, "Apple Vision", "Native only"),
+                (OcrEngineKind::Ocrs, "ocrs", "Pure Rust"),
             ];
             div()
                 .flex()
@@ -3633,8 +3632,11 @@ impl KakusuWorkspace {
                 )
                 .child(
                     div().flex().items_center().gap_2().children(
-                        options.into_iter().enumerate().map(
-                            |(idx, (kind, title, desc, active))| {
+                        options
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (kind, title, desc))| {
+                                let active = self.config.ocr_engine == kind;
                                 div()
                                     .id(("ocr-engine-opt", idx))
                                     .cursor_pointer()
@@ -3676,9 +3678,14 @@ impl KakusuWorkspace {
                                             .text_color(pal.text_muted)
                                             .child(desc),
                                     )
-                            },
-                        ),
+                            }),
                     ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(pal.text_secondary)
+                        .child("Auto uses offline ocrs if Vision is slow or unavailable."),
                 )
         }
         #[cfg(not(target_os = "macos"))]

@@ -43,7 +43,7 @@ Every output below was produced directly by the offline `kakusu` v0.3.0 binary (
 
 - **Provably offline**: Zero network crates in `Cargo.lock` (enforced by [`deny.toml`](deny.toml) in CI), pure-Rust [`ocrs`](https://github.com/robertknight/ocrs) + `rten` neural OCR models embedded inside the binary (SHA-256 pinned, zero runtime downloads), plus native on-device **Apple Vision** (Apple Neural Engine) on macOS — zero telemetry, zero temp files.
 - **Provably irreversible**: Plain blur and fine pixelation can be inverted by deconvolution / Depix-style attacks. Kakusu **destroys** the original pixels by synthesizing replacements strictly from surrounding outside border pixels before applying visual styling, then outputs a freshly encoded metadata-free PNG.
-- **Instant & native**: Built in Rust 2024 with Zed's standalone GPU-accelerated [`gpui` 0.3](https://gpui.rs). Embeds both OCR models in a **24 MB** desktop app (**18 MB** CLI), warms OCR in **~10 ms**, and scans screenshots in **~125 ms** (Apple Vision) / **~190 ms** (`ocrs`).
+- **Native desktop app** built with Rust and [GPUI 0.3](https://gpui.rs). Both offline models ship with the app and CLI. See [benchmarks](#benchmarks) for detection times and memory use.
 - **Built for real developer workflows**: Keyboard-first (`Cmd/Ctrl+V` → `Enter` / `Shift+Enter` Copy & Hide), **Auto-Watch** tray mode (*"Screenshot like normal. Kakusu already cleaned it."*), multi-monitor crosshair capture (`⌘⇧6` / `Ctrl+Shift+6`), draggable Before/After split slider (`B`), Quiet-at-Rest Hover-Spotlight overlays (`H` to toggle), 1-click **Try sample**, and **`kakusu check`** to lint repo screenshots in CI / pre-commit.
 
 ---
@@ -202,7 +202,9 @@ capture_group = 1
 
 ## What It Detects
 
-The CLI and desktop app share the same detection and localization code. To compare results, use the same OCR engine and settings. The CLI defaults to `ocrs` and the macOS app defaults to Apple Vision. The CLI rejects an invalid custom pattern or missing capture group with exit code 2. The desktop app skips the broken rule and runs the remaining detectors.
+The CLI and desktop app share detection and localization code. Use the same OCR engine and settings to compare results. The CLI defaults to `ocrs`. The CLI rejects invalid custom patterns or missing capture groups with exit code 2. The desktop app skips the broken rule and runs the remaining detectors.
+
+On macOS, **Auto** gives Apple Vision 800 ms to become ready and recognize an image. If Vision takes longer or fails, Kakusu scans with offline `ocrs`. Choose **Apple Vision** in Settings or `--engine vision` in the CLI to require Vision. That mode reports a scan failure after a five-second wait. The limits cover waiting for Vision. Image preparation, fallback OCR and detection take additional time.
 
 | Category | Examples | Presets |
 |---|---|---|
@@ -259,12 +261,12 @@ The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 13 synthe
 
 | OCR engine | Fully covered regions | Unmatched boxes per image | Warm p50 | Warm p95 |
 |---|---:|---:|---:|---:|
-| Pure Rust `ocrs` | 43/43 | 0 | 142.3 ms | 389.3 ms |
-| Apple Vision | 43/43 | 0 | 38.7 ms | 71.1 ms |
+| Pure Rust `ocrs` | 43/43 | 0 | 165.1 ms | 459.3 ms |
+| Apple Vision | 43/43 | 0 | 36.9 ms | 59.6 ms |
 
 One release run per engine used Balanced with 4 px padding. Times include OCR, detection, localization and QR scanning after a blank warm-up. With 13 samples, p95 is the slowest image. First use can be much slower. An unmatched box misses every labeled region. A box can cover extra text and still match, so review the preview before sharing.
 
-In a separate 4K test with a terminal on a flat background, both engines covered all five sensitive regions. `ocrs` also hid the database host when it misread the credential separator.
+In a separate 4K test with a terminal on a flat background, both engines covered all five sensitive regions and kept the database host visible. When `ocrs` confuses a credential separator with a zero, Kakusu can retry the ambiguous text in a small crop. If the evidence is inconclusive, the full sensitive assignment value stays masked.
 
 ### Historical micro-benchmarks (`cargo xtask bench` / `criterion 0.8.2`)
 
@@ -289,7 +291,7 @@ In a separate 4K test with a terminal on a flat background, both engines covered
 | Release binary — `kakusu-app` GPUI desktop app (models embedded) | **24 MB** | < 30 MB |
 | Open network sockets (`lsof`) | **0** | **0** |
 
-**Memory on macOS.** The earlier active sample used about 120 MB of resident memory. After closing a 4K preview in an instrumented release build, the tray process still used about 419 MiB. The idle worker unloaded the embedded models after 60 seconds, with little change in resident memory.
+**Memory on macOS.** In a release build instrumented for a 4K editing test, resident memory after closing the preview fell from 396 MiB to 174 MiB. It stayed near 174 MiB after the embedded models unloaded. These are measurements from one Apple Silicon Mac using `ocrs`.
 
 ---
 

@@ -48,16 +48,11 @@ impl OcrEngineHandle {
     pub(crate) fn warm_for(&self, engine_kind: OcrEngineKind) {
         #[cfg(target_os = "macos")]
         if engine_kind.prefers_apple_vision() {
-            let start = Instant::now();
-            let blank = RgbImage::new(64, 32);
-            if let Ok(vision) = kakusu_ocr::AppleVisionBackend::new()
-                && vision.recognize(&blank).is_ok()
+            if kakusu_ocr::AppleVisionBackend::new()
+                .and_then(|v| v.warm_up())
+                .is_err()
             {
-                tracing::info!(
-                    elapsed_ms = start.elapsed().as_millis(),
-                    backend = "apple-vision",
-                    "warmed native Apple Vision OCR engine"
-                );
+                tracing::warn!("Apple Vision initialization failed");
             }
             return;
         }
@@ -132,20 +127,41 @@ impl OcrEngineHandle {
         engine_kind: OcrEngineKind,
     ) -> Result<(OcrOutput, &'static str)> {
         #[cfg(target_os = "macos")]
-        if engine_kind.prefers_apple_vision() {
-            match kakusu_ocr::AppleVisionBackend::new().and_then(|v| v.recognize(image)) {
-                Ok(ocr) => return Ok((ocr, "Apple Vision")),
-                Err(err) => {
-                    if engine_kind == OcrEngineKind::AppleVision {
-                        return Err(anyhow!("Apple Vision OCR failed: {err}"));
-                    }
-                    tracing::warn!("Apple Vision OCR failed, falling back to pure-Rust ocrs");
+        if engine_kind != OcrEngineKind::Ocrs {
+            let result = kakusu_ocr::AppleVisionBackend::new().and_then(|v| {
+                if engine_kind == OcrEngineKind::Auto {
+                    v.recognize_with_timeout(image, Duration::from_millis(800))
+                } else {
+                    v.recognize(image)
                 }
-            }
+            });
+            return self.resolve_vision(image, engine_kind, result);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = engine_kind;
+        self.recognize_ocrs(image)
+    }
 
+    #[cfg(target_os = "macos")]
+    fn resolve_vision(
+        &self,
+        image: &RgbImage,
+        kind: OcrEngineKind,
+        result: Result<OcrOutput, kakusu_core::OcrError>,
+    ) -> Result<(OcrOutput, &'static str)> {
+        match result {
+            Ok(ocr) => Ok((ocr, "Apple Vision")),
+            Err(_) if kind == OcrEngineKind::Auto => {
+                tracing::warn!(
+                    "Apple Vision unavailable or timed out, falling back to offline ocrs"
+                );
+                self.recognize_ocrs(image)
+            }
+            Err(err) => Err(anyhow!("Apple Vision OCR failed: {err}")),
+        }
+    }
+
+    fn recognize_ocrs(&self, image: &RgbImage) -> Result<(OcrOutput, &'static str)> {
         let engine = self.acquire()?;
         let ocr = engine
             .recognize(image)
@@ -203,6 +219,19 @@ pub(crate) fn run_detectors_on_ocr(
     (detections, values)
 }
 
+/// Reset from the original for every edit, including undo and disabling a box.
+/// Reuse the session's RGB capacity. Exports always render independently.
+pub(crate) fn render_preview(
+    original: &RgbImage,
+    detections: &[Detection],
+    style: RedactionStyle,
+    scratch: &mut RgbImage,
+) -> Arc<RenderImage> {
+    scratch.clone_from(original);
+    redact_in_place(scratch, detections, style);
+    rgb_to_render_image(scratch)
+}
+
 /// Produces an irreversibly redacted `RgbImage` and its metadata-free PNG bytes.
 pub(crate) fn render_redacted_output(
     original: &RgbImage,
@@ -218,10 +247,17 @@ pub(crate) fn render_redacted_output(
 /// Converts an `image::RgbImage` into a GPUI [`RenderImage`] (BGRA pixel format).
 pub(crate) fn rgb_to_render_image(rgb: &RgbImage) -> Arc<RenderImage> {
     let (width, height) = rgb.dimensions();
-    let mut bgra = Vec::with_capacity((width as usize) * (height as usize) * 4);
-    for px in rgb.pixels() {
-        // GPUI RenderImage expects premultiplied BGRA (opaque alpha = 255).
-        bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+    // Fixed-size chunks let the compiler vectorize conversion. GPUI expects
+    // premultiplied BGRA (opaque alpha = 255).
+    let mut bgra = vec![0; width as usize * height as usize * 4];
+    for (src, dst) in rgb
+        .as_raw()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(bgra.as_mut_slice().as_chunks_mut::<4>().0)
+    {
+        *dst = [src[2], src[1], src[0], 255];
     }
     let rgba_buf =
         RgbaImage::from_raw(width, height, bgra).expect("BGRA buffer matches image dimensions");
@@ -239,6 +275,68 @@ mod tests {
         BBox, CustomRule, OcrBackend, OcrError, OcrOutput, Pipeline, PipelineConfig, Preset,
         Region, SecretKind, TextLine, Word, detectors_with_custom,
     };
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vision_timeouts_fall_back_only_in_auto_mode() {
+        let handle = OcrEngineHandle::default();
+        let image = image::load_from_memory(include_bytes!("../../../assets/demo/before.png"))
+            .unwrap()
+            .into_rgb8();
+        let timeout = || Err(OcrError::Backend("timed out".into()));
+        assert!(
+            handle
+                .resolve_vision(&image, OcrEngineKind::AppleVision, timeout())
+                .is_err()
+        );
+        assert!(!handle.unload_if_idle(Duration::ZERO));
+        let (ocr, name) = handle
+            .resolve_vision(&image, OcrEngineKind::Auto, timeout())
+            .unwrap();
+        assert_eq!(name, "ocrs");
+        let (found, _) = run_detectors_on_ocr(&ocr, &image, &AppConfig::default(), true);
+        assert_eq!(found.len(), 5);
+        let (_, recovered) = handle
+            .resolve_vision(&image, OcrEngineKind::Auto, Ok(document()))
+            .unwrap();
+        assert_eq!(recovered, "Apple Vision");
+    }
+
+    #[test]
+    fn preview_conversion_keeps_every_pixel_in_bgra_order() {
+        let image = RgbImage::from_fn(17, 3, |x, y| image::Rgb([x as u8, 123, y as u8]));
+        let frame = super::rgb_to_render_image(&image);
+        let bytes = frame.as_bytes(0).unwrap();
+        assert_eq!(bytes.len(), 17 * 3 * 4);
+        for (i, px) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*px, [(i / 17) as u8, 123, (i % 17) as u8, 255]);
+        }
+    }
+
+    #[test]
+    fn reused_preview_matches_fresh_export_when_toggling_boxes() {
+        use kakusu_core::RedactionStyle::{Blur, Label, Pixelate, Solid};
+
+        let original = RgbImage::from_fn(400, 320, |x, y| image::Rgb([x as u8, 42, y as u8]));
+        let (mut boxes, _) =
+            run_detectors_on_ocr(&document(), &original, &AppConfig::default(), false);
+        let mut scratch = RgbImage::default();
+        for style in [Blur, Label, Pixelate, Solid] {
+            for enabled in [true, false] {
+                boxes[0].enabled = enabled;
+                let preview = super::render_preview(&original, &boxes, style, &mut scratch);
+                let (export, _) = super::render_redacted_output(&original, &boxes, style).unwrap();
+                let expected = super::rgb_to_render_image(&export);
+                assert!(
+                    preview
+                        .as_bytes(0)
+                        .unwrap()
+                        .iter()
+                        .eq(expected.as_bytes(0).unwrap())
+                );
+            }
+        }
+    }
 
     struct Replay(OcrOutput);
 

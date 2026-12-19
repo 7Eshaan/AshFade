@@ -129,6 +129,7 @@ jobs:
       - name: Apple Vision recall and pixel coverage
         if: runner.os == 'macOS'
         run: |
+          cargo test --locked -p kakusu-ocr --lib
           cargo test --locked -p kakusu-ocr --test recall_suite recall_apple_vision
           cargo test --locked -p kakusu-ocr --test coverage vision -- --nocapture
       - name: Windows OCR coverage
@@ -138,4 +139,4 @@ jobs:
         if: runner.os != 'Linux'
         run: |
           cargo test --locked -p kakusu-cli --test cli_e2e
-          cargo test --locked -p kakusu-app ${{ matrix.extra_args }} worker::tests
+          cargo test --locked -p kakusu-app ${{ matrix.extra_args }}
