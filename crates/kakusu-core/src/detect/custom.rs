@@ -47,15 +47,47 @@ pub enum CustomRuleError {
         #[source]
         source: regex::Error,
     },
+    /// The requested group does not exist in the compiled expression.
+    #[error("missing capture group {group} in custom rule `{name}`")]
+    MissingGroup {
+        /// Rule name from config.
+        name: String,
+        /// Requested group index.
+        group: usize,
+    },
 }
 
 struct CompiledCustomRule {
-    name: String,
     kind: SecretKind,
     confidence: Confidence,
     reason: String,
     capture_group: usize,
     regex: Regex,
+}
+
+impl CompiledCustomRule {
+    fn compile(rule: &CustomRule) -> Result<Self, CustomRuleError> {
+        let regex = Regex::new(&rule.pattern).map_err(|source| CustomRuleError::InvalidRegex {
+            name: rule.name.clone(),
+            source,
+        })?;
+        if rule.capture_group >= regex.captures_len() {
+            return Err(CustomRuleError::MissingGroup {
+                name: rule.name.clone(),
+                group: rule.capture_group,
+            });
+        }
+        Ok(Self {
+            kind: rule.kind,
+            confidence: rule.confidence,
+            reason: rule
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("Custom rule `{}`", rule.name)),
+            capture_group: rule.capture_group,
+            regex,
+        })
+    }
 }
 
 /// Detector executing user-defined TOML regex rules across all presets.
@@ -67,49 +99,22 @@ pub struct CustomRulesDetector {
 impl CustomRulesDetector {
     /// Compiles a slice of [`CustomRule`] definitions into a runnable detector.
     pub fn compile(rules: &[CustomRule]) -> Result<Self, CustomRuleError> {
-        let mut compiled = Vec::with_capacity(rules.len());
-        for rule in rules {
-            let regex =
-                Regex::new(&rule.pattern).map_err(|source| CustomRuleError::InvalidRegex {
-                    name: rule.name.clone(),
-                    source,
-                })?;
-            let reason = rule
-                .reason
-                .clone()
-                .unwrap_or_else(|| format!("Custom rule `{}`", rule.name));
-            compiled.push(CompiledCustomRule {
-                name: rule.name.clone(),
-                kind: rule.kind,
-                confidence: rule.confidence,
-                reason,
-                capture_group: rule.capture_group,
-                regex,
-            });
-        }
-        Ok(Self { rules: compiled })
+        Ok(Self {
+            rules: rules
+                .iter()
+                .map(CompiledCustomRule::compile)
+                .collect::<Result<_, _>>()?,
+        })
     }
 
-    /// Compiles valid rules while skipping any broken pattern (useful in GUI config loading).
+    /// Compiles valid rules while skipping broken ones for resilient GUI config loading.
     pub fn compile_lossy(rules: &[CustomRule]) -> Self {
-        let mut compiled = Vec::new();
-        for rule in rules {
-            if let Ok(regex) = Regex::new(&rule.pattern) {
-                let reason = rule
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| format!("Custom rule `{}`", rule.name));
-                compiled.push(CompiledCustomRule {
-                    name: rule.name.clone(),
-                    kind: rule.kind,
-                    confidence: rule.confidence,
-                    reason,
-                    capture_group: rule.capture_group,
-                    regex,
-                });
-            }
+        Self {
+            rules: rules
+                .iter()
+                .filter_map(|rule| CompiledCustomRule::compile(rule).ok())
+                .collect(),
         }
-        Self { rules: compiled }
     }
 
     /// Returns the number of compiled custom rules.
@@ -131,7 +136,6 @@ impl Detector for CustomRulesDetector {
     fn detect(&self, text: &str, _preset: Preset) -> Vec<TextMatch> {
         let mut matches = Vec::new();
         for rule in &self.rules {
-            let _ = &rule.name;
             for caps in rule.regex.captures_iter(text) {
                 if let Some(m) = caps.get(rule.capture_group) {
                     matches.push(TextMatch {

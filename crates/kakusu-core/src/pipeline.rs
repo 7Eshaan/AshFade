@@ -6,7 +6,7 @@ use thiserror::Error;
 use crate::detect::{
     Allowlist, Detection, Detector, Preset, Region, default_detectors, detect_qr_codes,
 };
-use crate::locate::DocumentIndex;
+use crate::locate::{DocumentIndex, MatchVisitor};
 use crate::ocr::{OcrBackend, OcrError, OcrOutput};
 use crate::redact::{RedactionStyle, redact_in_place};
 
@@ -59,6 +59,41 @@ pub enum PipelineError {
     Ocr(#[from] OcrError),
 }
 
+/// Runs the configured detector stack on an existing OCR result, in image coordinates.
+/// The caller compiles regional and custom rules. Set `detect_qr_codes` to false when
+/// reusing cached QR results. The optional visitor receives unambiguous single-line
+/// text values for interactive exceptions. Keep them in memory and out of reports/logs.
+pub fn detect_from_ocr(
+    ocr: &OcrOutput,
+    image: &RgbImage,
+    detectors: &[Box<dyn Detector>],
+    config: &PipelineConfig,
+    matched_texts: Option<&mut MatchVisitor<'_>>,
+) -> Vec<Detection> {
+    let index = DocumentIndex::from_ocr(ocr);
+    let mut matches = Vec::new();
+    for detector in detectors {
+        matches.extend(
+            detector
+                .detect(&index.text, config.preset)
+                .into_iter()
+                .filter(|m| {
+                    index.text.get(m.span.clone()).is_some_and(|value| {
+                        !value.trim().is_empty() && !config.allowlist.is_allowed(value)
+                    })
+                }),
+        );
+    }
+    let (width, height) = image.dimensions();
+    let mut detections =
+        index.locate_with_values(&matches, config.padding_px, width, height, matched_texts);
+    if config.detect_qr_codes {
+        detections.extend(detect_qr_codes(image, config.padding_px));
+        detections.sort_by_key(|d| (d.rect.y, d.rect.x));
+    }
+    detections
+}
+
 /// Composable, stateless redaction pipeline.
 pub struct Pipeline<B: OcrBackend> {
     backend: B,
@@ -84,26 +119,7 @@ impl<B: OcrBackend> Pipeline<B> {
         config: &PipelineConfig,
     ) -> Result<(OcrOutput, Vec<Detection>), PipelineError> {
         let ocr = self.backend.recognize(image)?;
-        let (width, height) = image.dimensions();
-        let index = DocumentIndex::from_ocr(&ocr);
-
-        let mut all_matches = Vec::new();
-        for detector in &self.detectors {
-            for m in detector.detect(&index.text, config.preset) {
-                if m.span.end <= index.text.len() {
-                    let matched_slice = &index.text[m.span.clone()];
-                    if !config.allowlist.is_allowed(matched_slice) {
-                        all_matches.push(m);
-                    }
-                }
-            }
-        }
-
-        let mut detections = index.locate(&all_matches, config.padding_px, width, height);
-        if config.detect_qr_codes {
-            detections.extend(detect_qr_codes(image, config.padding_px));
-            detections.sort_by_key(|d| (d.rect.y, d.rect.x));
-        }
+        let detections = detect_from_ocr(&ocr, image, &self.detectors, config, None);
         Ok((ocr, detections))
     }
 
@@ -174,6 +190,43 @@ mod tests {
                 ],
             })
         }
+    }
+
+    #[test]
+    fn malformed_detector_spans_cannot_panic_or_reach_match_visitor() {
+        use crate::{Confidence, Detector, SecretKind, TextMatch};
+        struct BadSpans;
+        impl Detector for BadSpans {
+            fn name(&self) -> &'static str {
+                "bad-spans"
+            }
+            fn detect(&self, _: &str, _: Preset) -> Vec<TextMatch> {
+                [0..1, 1..2, 0..usize::MAX, 2..2]
+                    .into_iter()
+                    .map(|span| TextMatch {
+                        span,
+                        kind: SecretKind::Token,
+                        confidence: Confidence::Low,
+                        reason: String::new(),
+                    })
+                    .collect()
+            }
+        }
+        let bbox = BBox::new(3, 3, 20, 10);
+        let ocr = OcrOutput {
+            lines: vec![TextLine {
+                bbox,
+                words: vec![Word::new("é", bbox)],
+            }],
+        };
+        let detections = super::detect_from_ocr(
+            &ocr,
+            &RgbImage::new(40, 20),
+            &[Box::new(BadSpans)],
+            &PipelineConfig::default(),
+            Some(&mut |_, _| panic!("invalid value reached visitor")),
+        );
+        assert_eq!(detections, Vec::new());
     }
 
     #[test]

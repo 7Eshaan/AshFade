@@ -36,9 +36,8 @@ fn recall_dark_terminal_env_fixture() {
 
     assert!(
         kinds.iter().filter(|&&k| k == SecretKind::ApiKey).count() >= 2,
-        "expected both AWS + Stripe API keys detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected both AWS + Stripe API keys detected, got {:?}",
+        output.detections
     );
     assert!(
         kinds.contains(&SecretKind::EnvSecret),
@@ -83,21 +82,18 @@ fn recall_light_dashboard_fixture() {
 
     assert!(
         kinds.contains(&SecretKind::ApiKey),
-        "expected AWS key detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected AWS key detected, got {:?}",
+        output.detections
     );
     assert!(
         kinds.contains(&SecretKind::Email),
-        "expected email detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected email detected, got {:?}",
+        output.detections
     );
     assert!(
         kinds.contains(&SecretKind::NetworkAddress),
-        "expected public IP detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected public IP detected, got {:?}",
+        output.detections
     );
     assert_eq!(
         output.detections.len(),
@@ -127,28 +123,24 @@ fn recall_browser_url_and_devtools_headers_fixture() {
             .filter(|&&k| k == SecretKind::EnvSecret)
             .count()
             >= 2,
-        "expected both URL query secrets (`api_key` & `X-Amz-Signature`), got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected both URL query secrets (`api_key` & `X-Amz-Signature`), got {:?}",
+        output.detections
     );
     assert!(
         kinds.contains(&SecretKind::Token),
-        "expected `Authorization: Bearer` token detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected `Authorization: Bearer` token detected, got {:?}",
+        output.detections
     );
     assert!(
         kinds.contains(&SecretKind::ApiKey),
-        "expected `X-API-Key` header value detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected `X-API-Key` header value detected, got {:?}",
+        output.detections
     );
     assert_eq!(
         output.detections.len(),
         4,
-        "expected exactly 4 detections (localhost allowlisted), got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected exactly 4 detections (localhost allowlisted), got {:?}",
+        output.detections
     );
 }
 
@@ -177,9 +169,8 @@ fn recall_curl_cli_flags_and_identity_consistency_fixture() {
 
     assert!(
         env_count >= 2,
-        "expected both `curl -u admin:fakePass42` and `--token cli_secret_tok_7788`, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected both `curl -u admin:fakePass42` and `--token cli_secret_tok_7788`, got {:?}",
+        output.detections
     );
     // Verify underscore-reconstructed `--token cli_secret_tok_7788` is covered in full (not truncated).
     assert!(
@@ -193,9 +184,8 @@ fn recall_curl_cli_flags_and_identity_consistency_fixture() {
     // Prompt identity, `/Users/jdoe/`, and consistent `prod-bastion-07` propagation
     assert!(
         host_count >= 3,
-        "expected prompt + path + consistent identity propagation (>= 3 HostPath boxes), got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected prompt + path + consistent identity propagation (>= 3 HostPath boxes), got {:?}",
+        output.detections
     );
     // Benign `git push -u origin main` must not produce any false positives on that line
     assert!(
@@ -224,23 +214,20 @@ fn recall_modern_keys_json_fixture() {
 
     assert!(
         kinds.iter().filter(|&&k| k == SecretKind::ApiKey).count() >= 3,
-        "expected Anthropic + xAI + Groq API keys detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected Anthropic + xAI + Groq API keys detected, got {:?}",
+        output.detections
     );
     assert!(
         kinds.contains(&SecretKind::Token),
-        "expected Stripe `whsec_` webhook secret detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected Stripe `whsec_` webhook secret detected, got {:?}",
+        output.detections
     );
     // `dev@example.com` must stay allowlisted
     assert_eq!(
         output.detections.len(),
         4,
-        "expected exactly 4 detections (`dev@example.com` allowlisted), got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected exactly 4 detections (`dev@example.com` allowlisted), got {:?}",
+        output.detections
     );
 }
 
@@ -265,9 +252,8 @@ fn recall_twofa_qr_modal_and_post_redaction_clean_check() {
     );
     assert!(
         kinds.contains(&SecretKind::Email),
-        "expected account email detected, got {:?} (ocr={:?})",
-        output.detections,
-        output.ocr.lines
+        "expected account email detected, got {:?}",
+        output.detections
     );
     assert_eq!(
         output.detections.len(),
@@ -335,9 +321,8 @@ fn recall_apple_vision_all_six_fixtures() {
     assert_eq!(env_count, 2, "curl env={:?}", out.detections);
     assert!(
         host_count >= 4,
-        "expected Apple Vision to catch prompt + path + both consistent `jdoe` & `prod-bastion-07` (>= 4 HostPath), got {:?} (ocr={:?})",
-        out.detections,
-        out.ocr.lines
+        "expected Apple Vision to catch prompt + path + both consistent `jdoe` & `prod-bastion-07` (>= 4 HostPath), got {:?}",
+        out.detections
     );
 
     // 5. Modern AI/SaaS JSON keys (4 secrets; dev@example.com allowlisted)

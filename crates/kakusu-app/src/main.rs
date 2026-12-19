@@ -569,7 +569,7 @@ fn spawn_headless_auto_watch_loop(cx: &App) {
 }
 
 /// Periodically unloads the embedded `rten` neural OCR models after 60 s of inactivity while
-/// running headless in the menu bar so idle tray RAM stays well under the 80 MB budget.
+/// running headless in the menu bar. The allocator may retain released pages.
 fn spawn_idle_model_reaper(cx: &App) {
     cx.spawn(async move |cx| {
         loop {
@@ -659,16 +659,7 @@ fn run_headless_auto_clean(
         let outcome = cx
             .background_executor()
             .spawn(async move {
-                let scan = engine.scan(
-                    &rgb,
-                    cfg.ocr_engine,
-                    cfg.preset,
-                    &cfg.regions,
-                    &cfg.custom_rules,
-                    &cfg.allowlist,
-                    cfg.padding_px,
-                    cfg.detect_qr_codes,
-                )?;
+                let scan = engine.scan(&rgb, &cfg)?;
                 if scan.detections.is_empty() {
                     return Ok::<_, anyhow::Error>(None);
                 }

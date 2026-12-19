@@ -51,7 +51,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
-        run: cargo test --workspace
+        run: cargo test --locked --workspace -- --show-output
 
   supply-chain:
     name: Supply Chain & Offline Guarantee
@@ -126,3 +126,16 @@ jobs:
         run: cargo build --locked -p kakusu-cli -p kakusu-core -p kakusu-ocr
       - name: Build GPUI app
         run: cargo build --locked -p kakusu-app ${{ matrix.extra_args }}
+      - name: Apple Vision recall and pixel coverage
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked -p kakusu-ocr --test recall_suite recall_apple_vision
+          cargo test --locked -p kakusu-ocr --test coverage vision -- --nocapture
+      - name: Windows OCR coverage
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p kakusu-ocr --test coverage -- --nocapture
+      - name: CLI and desktop detection parity
+        if: runner.os != 'Linux'
+        run: |
+          cargo test --locked -p kakusu-cli --test cli_e2e
+          cargo test --locked -p kakusu-app ${{ matrix.extra_args }} worker::tests

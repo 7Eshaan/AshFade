@@ -22,6 +22,85 @@ const DETECTION_MODEL_BYTES: &[u8] = include_bytes!("../../../models/text-detect
 #[cfg(feature = "embedded-models")]
 const RECOGNITION_MODEL_BYTES: &[u8] = include_bytes!("../../../models/text-recognition.onnx");
 
+/// Large, mostly blank captures shrink foreground text when the engine resizes
+/// the entire frame. Drop only uniform outer margins and restore every coordinate.
+/// The original image is still used for QR scanning, preview and export.
+fn recognize_content(
+    image: &RgbImage,
+    recognize: impl FnOnce(&RgbImage) -> Result<OcrOutput, OcrError>,
+) -> Result<OcrOutput, OcrError> {
+    let Some(area) = foreground_bounds(image) else {
+        return recognize(image);
+    };
+    let crop = image::imageops::crop_imm(image, area.x, area.y, area.width, area.height).to_image();
+    let mut result = recognize(&crop)?;
+    let translate = |r: &mut BBox| {
+        r.x += area.x;
+        r.y += area.y;
+    };
+    for line in &mut result.lines {
+        translate(&mut line.bbox);
+        for word in &mut line.words {
+            translate(&mut word.bbox);
+            for glyph in &mut word.char_boxes {
+                translate(glyph);
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn foreground_bounds(image: &RgbImage) -> Option<BBox> {
+    let (w, h) = image.dimensions();
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels <= 2_500_000 {
+        return None;
+    }
+    let bg = image.get_pixel(0, 0);
+    if [(w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+        .iter()
+        .any(|&(x, y)| image.get_pixel(x, y) != bg)
+    {
+        return None;
+    }
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for (y, row) in image
+        .as_raw()
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(w as usize)
+        .enumerate()
+    {
+        if let Some(x) = row.iter().position(|p| *p != bg.0) {
+            left = left.min(x as u32);
+            top = top.min(y as u32);
+            right = right.max(row.iter().rposition(|p| *p != bg.0)? as u32 + 1);
+            bottom = y as u32 + 1;
+        }
+    }
+    if left >= right || top >= bottom {
+        return None;
+    }
+    let mut area = BBox::new(left, top, right - left, bottom - top);
+    // A panel has ink in all four corners. Bare text needs background
+    // around its outermost strokes to avoid cutting through glyphs.
+    if [
+        (left, top),
+        (left, bottom - 1),
+        (right - 1, top),
+        (right - 1, bottom - 1),
+    ]
+    .iter()
+    .any(|&(x, y)| image.get_pixel(x, y) == bg)
+    {
+        area = area.padded(12, w, h);
+    }
+    if area.width < 64 || area.height < 32 {
+        return None;
+    }
+    (u64::from(area.width) * u64::from(area.height) <= pixels / 2).then_some(area)
+}
+
 /// Pure-Rust offline OCR backend powered by `ocrs` + `rten`.
 pub struct OcrsBackend {
     engine: OcrEngine,
@@ -143,6 +222,9 @@ impl OcrsBackend {
         // (e.g., `Authorization:` + `Bearer` + `<token>`), then rejoin tight/underscore-split tokens.
         let mut lines = merge_colinear_lines(lines);
         for line in &mut lines {
+            for word in &mut line.words {
+                repair_assignment(word, &work, scale);
+            }
             let rejoined = rejoin_tight_words(std::mem::take(&mut line.words), &work, scale);
             if let Some(bbox) = rejoined.iter().map(|w| w.bbox).reduce(BBox::union) {
                 line.bbox = bbox;
@@ -164,6 +246,12 @@ impl OcrBackend for OcrsBackend {
     }
 
     fn recognize(&self, image: &RgbImage) -> Result<OcrOutput, OcrError> {
+        recognize_content(image, |content| self.recognize_frame(content))
+    }
+}
+
+impl OcrsBackend {
+    fn recognize_frame(&self, image: &RgbImage) -> Result<OcrOutput, OcrError> {
         let (w, h) = image.dimensions();
         if w == 0 || h == 0 {
             return Ok(OcrOutput::default());
@@ -301,7 +389,7 @@ pub(crate) fn merge_colinear_lines(mut lines: Vec<TextLine>) -> Vec<TextLine> {
     merged
 }
 
-const fn lines_share_visual_row(a: BBox, b: BBox) -> bool {
+fn lines_share_visual_row(a: BBox, b: BBox) -> bool {
     let y0 = if a.y > b.y { a.y } else { b.y };
     let a_bot = a.bottom();
     let b_bot = b.bottom();
@@ -315,7 +403,8 @@ const fn lines_share_visual_row(a: BBox, b: BBox) -> bool {
     } else {
         b.height
     };
-    overlap.saturating_mul(2) >= min_h
+    // A tall OCR artifact (often QR texture) must not bridge separate text rows.
+    a.height.max(b.height) <= min_h.saturating_mul(2) && overlap.saturating_mul(2) >= min_h
 }
 
 /// Estimates whether the image is predominantly dark-themed (e.g., dark terminal / IDE)
@@ -348,10 +437,67 @@ fn is_dark_mode_image(image: &RgbImage) -> bool {
     total > 0 && dark_samples * 100 >= total * 55
 }
 
+// A missing '=' can split an assignment or be read as a dash. Require two
+// separated horizontal strokes in the middle of one character cell.
+fn looks_like_equals(cell: BBox, work: &RgbImage, scale: u32) -> bool {
+    if cell.width < 5 || cell.height < 8 {
+        return false;
+    }
+    let inset = cell.width / 5;
+    let x0 = (cell.x + inset) * scale;
+    let x1 = ((cell.right() - inset) * scale).min(work.width());
+    if x0 >= x1 {
+        return false;
+    }
+    let mut bands = 0;
+    let mut previous = false;
+    for y in cell.y * scale..(cell.bottom() * scale).min(work.height()) {
+        let ink = (x0..x1)
+            .filter(|&x| {
+                let [r, g, b] = work.get_pixel(x, y).0;
+                u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 < 175_000
+            })
+            .count();
+        let stroke = ink * 4 >= (x1 - x0) as usize * 3;
+        if stroke && !previous {
+            bands += 1;
+        }
+        previous = stroke;
+    }
+    bands == 2
+}
+
+fn repair_assignment(word: &mut Word, pixels: &RgbImage, scale: u32) {
+    if !word.text.contains(['-', '=']) || word.char_boxes.len() != word.text.chars().count() {
+        return;
+    }
+    let mut chars: Vec<_> = word.text.chars().collect();
+    for i in 1..chars.len().saturating_sub(1) {
+        let cell = word.char_boxes[i];
+        if chars[i] == '-'
+            && chars[i - 1].is_ascii_alphabetic()
+            && chars[i + 1].is_ascii_alphanumeric()
+            && looks_like_equals(cell, pixels, scale)
+        {
+            chars[i] = '=';
+        }
+        if chars[i] == '=' {
+            // OCR sometimes assigns the left stroke of the first value glyph
+            // to a wide '=' cell. Give a narrow glyph that margin back.
+            let next = &mut word.char_boxes[i + 1];
+            let extra =
+                (cell.width.saturating_sub(next.width) / 2).min(next.x.saturating_sub(cell.x));
+            next.x -= extra;
+            next.width += extra;
+        }
+    }
+    word.text = chars.into_iter().collect();
+}
+
 /// Rejoins adjacent OCR words on the same line when their horizontal pixel gap is smaller
 /// than a real space character — preventing `ocrs` from splitting URLs, emails, and
 /// `KEY=value` secrets at `.`, `:`, or `_`. Also inspects preprocessed dark-on-light pixels
-/// in single-character gaps to reconstruct underscores (`_`) that `ocrs` dropped at the baseline.
+/// in single-character gaps to reconstruct lost equals signs and baseline underscores.
 fn rejoin_tight_words(words: Vec<Word>, work: &RgbImage, scale: u32) -> Vec<Word> {
     if words.len() <= 1 {
         return words;
@@ -372,7 +518,7 @@ fn rejoin_tight_words(words: Vec<Word>, work: &RgbImage, scale: u32) -> Vec<Word
     // When `ocrs` breaks a URL/email/key across `.`, `:`, `/`, `_`, `=`, or `@`,
     // the reported gap can be up to ~1.8 * char_width even with no real space.
     let connector_gap = (median_char_w * 180) / 100;
-    let underscore_max_gap = (median_char_w * 165) / 100;
+    let symbol_max_gap = (median_char_w * 165) / 100;
 
     let mut merged: Vec<Word> = Vec::with_capacity(words.len());
     for word in words {
@@ -390,17 +536,25 @@ fn rejoin_tight_words(words: Vec<Word>, work: &RgbImage, scale: u32) -> Vec<Word
                 continue;
             }
 
-            if gap > tight_gap
-                && gap <= underscore_max_gap
-                && gap_has_baseline_underscore(prev.bbox, word.bbox, work, scale)
-            {
-                let gap_box = BBox::new(
-                    prev.bbox.right(),
-                    prev.bbox.y.min(word.bbox.y),
-                    gap,
-                    prev.bbox.height.max(word.bbox.height),
-                );
-                prev.text.push('_');
+            let gap_box = BBox::new(
+                prev.bbox.right(),
+                prev.bbox.y.min(word.bbox.y),
+                gap,
+                prev.bbox.height.max(word.bbox.height),
+            );
+            if gap > tight_gap && gap <= symbol_max_gap {
+                let separator = if prev.text.ends_with(|c: char| c.is_ascii_alphabetic())
+                    && word.text.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && looks_like_equals(gap_box, work, scale)
+                {
+                    '='
+                } else if gap_has_baseline_underscore(prev.bbox, word.bbox, work, scale) {
+                    '_'
+                } else {
+                    merged.push(word);
+                    continue;
+                };
+                prev.text.push(separator);
                 prev.char_boxes.push(gap_box);
                 prev.text.push_str(&word.text);
                 prev.bbox = prev.bbox.union(word.bbox);
@@ -582,6 +736,71 @@ impl OcrBackend for StubOcrBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tall_artifact_cannot_merge_separate_rows() {
+        let lines = [(0, 10, 12), (160, 8, 90), (0, 50, 12)]
+            .into_iter()
+            .map(|(x, y, h)| {
+                let bbox = BBox::new(x, y, 100, h);
+                TextLine {
+                    words: vec![Word::new("sample", bbox)],
+                    bbox,
+                }
+            })
+            .collect();
+        assert_eq!(merge_colinear_lines(lines).len(), 3);
+    }
+
+    #[test]
+    fn assignment_repair_requires_two_ink_bands() {
+        let cell = BBox::new(10, 0, 10, 20);
+        let mut word = Word {
+            text: "A-B".into(),
+            bbox: BBox::new(0, 0, 30, 20),
+            char_boxes: vec![BBox::new(0, 0, 10, 20), cell, BBox::new(20, 0, 10, 20)],
+        };
+        let mut pixels = RgbImage::from_pixel(60, 40, Rgb([255; 3]));
+        for y in [15, 23] {
+            for x in 20..40 {
+                pixels.put_pixel(x, y, Rgb([0; 3]));
+            }
+            repair_assignment(&mut word, &pixels, 2);
+            assert_eq!(word.text, if y == 15 { "A-B" } else { "A=B" });
+        }
+    }
+
+    #[test]
+    fn margin_crop_restores_line_word_and_glyph_coordinates() {
+        let mut frame = RgbImage::new(2000, 1300);
+        assert_eq!(foreground_bounds(&frame), None);
+        for (x, y) in [(500, 400), (700, 500)] {
+            frame.put_pixel(x, y, Rgb([1; 3]));
+        }
+        let area = foreground_bounds(&frame).unwrap();
+        assert_eq!(area, BBox::new(488, 388, 225, 125));
+        let result = recognize_content(&frame, |crop| {
+            assert_eq!(crop.dimensions(), (225, 125));
+            let bbox = BBox::new(12, 12, 11, 14);
+            Ok(OcrOutput {
+                lines: vec![TextLine {
+                    bbox,
+                    words: vec![Word {
+                        text: "x".into(),
+                        bbox,
+                        char_boxes: vec![bbox],
+                    }],
+                }],
+            })
+        })
+        .unwrap();
+        let line = &result.lines[0];
+        assert_eq!(line.bbox, BBox::new(500, 400, 11, 14));
+        assert_eq!(line.words[0].bbox, line.bbox);
+        assert_eq!(line.words[0].char_boxes, [line.bbox]);
+        frame.put_pixel(1999, 1299, Rgb([1; 3]));
+        assert_eq!(foreground_bounds(&frame), None);
+    }
 
     #[test]
     fn stub_backend_returns_empty_output() {

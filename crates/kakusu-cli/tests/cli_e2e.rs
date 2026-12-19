@@ -233,3 +233,68 @@ fn invalid_project_config_does_not_echo_allowlisted_values() {
     assert!(error.contains("near line 2"));
     assert!(!error.contains("FAKE_CANARY"));
 }
+
+#[test]
+fn cli_flags_and_json_match_pipeline_on_real_qr_fixture() {
+    use kakusu_core::{Detection, Pipeline, PipelineConfig, SecretKind};
+    use kakusu_ocr::OcrsBackend;
+
+    let input = fixture_path().with_file_name("twofa_qr_modal_fake.png");
+    let image = image::open(&input).unwrap().into_rgb8();
+    let pipeline = Pipeline::with_defaults(OcrsBackend::from_embedded().unwrap(), &[]);
+    for (qr, padding_px) in [(true, 12), (false, 4)] {
+        let mut config = PipelineConfig {
+            padding_px,
+            detect_qr_codes: qr,
+            ..Default::default()
+        };
+        let mut command = Command::new(kakusu_bin());
+        command
+            .arg(&input)
+            .args(["--json", "--padding", &padding_px.to_string()]);
+        if qr {
+            command.args(["--allow", "alice@acme-corp.io"]);
+            config.allowlist.allow_exact("alice@acme-corp.io");
+        } else {
+            command.arg("--no-qr");
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let actual: Vec<Detection> = serde_json::from_value(report["detections"].clone()).unwrap();
+        let (_, expected) = pipeline.detect(&image, &config).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), 1);
+        assert_eq!(
+            actual[0].kind,
+            if qr {
+                SecretKind::QrCode
+            } else {
+                SecretKind::Email
+            }
+        );
+    }
+}
+
+#[test]
+fn cli_rejects_nonexistent_capture_groups() {
+    let path = std::env::temp_dir().join(format!("kakusu-bad-group-{}.toml", std::process::id()));
+    fs::File::create_new(&path)
+        .unwrap()
+        .write_all(b"[[custom_rules]]\nname='demo'\npattern='Ref: ([0-9]+)'\ncapture_group=2\n")
+        .unwrap();
+    let result = Command::new(kakusu_bin())
+        .arg("--config")
+        .arg(&path)
+        .arg("--json")
+        .arg(fixture_path())
+        .output();
+    fs::remove_file(path).unwrap();
+    let output = result.unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("missing capture group 2")
+    );
+}

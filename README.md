@@ -202,6 +202,8 @@ capture_group = 1
 
 ## What It Detects
 
+The CLI and desktop app share the same detection and localization code. To compare results, use the same OCR engine and settings. The CLI defaults to `ocrs` and the macOS app defaults to Apple Vision. The CLI rejects an invalid custom pattern or missing capture group with exit code 2. The desktop app skips the broken rule and runs the remaining detectors.
+
 | Category | Examples | Presets |
 |---|---|---|
 | **Known-format API keys & tokens** | AWS (`AKIA`/`ASIA`/`ABIA`/`ACCA`), GitHub (`ghp_`/`gho_`/`ghs_`/`github_pat_`), GitLab (`glpat-`), Slack (`xox[baprs]-` & webhooks), Stripe (`sk_live_`/`rk_live_`/`sk_test_`/`whsec_`), OpenAI (`sk-`/`sk-proj-`), Anthropic (`sk-ant-`), xAI (`xai-`), Groq (`gsk_`), Resend (`re_`), Supabase (`sbp_`/`sb_secret_`), Linear (`lin_api_`), PyPI (`pypi-`), DigitalOcean (`do[por]_v1_`), Google (`AIza`/`GOCSPX-`/`ya29.`), Hugging Face (`hf_`), npm (`npm_`), SendGrid (`SG.`), Twilio (`SK`), Discord bot & webhook tokens, Azure `AccountKey`, JWTs (`eyJ…`), PEM private key blocks, `Authorization: Bearer` & `X-API-Key` headers (value only) | `Minimal`, `Balanced`, `Paranoid` |
@@ -251,7 +253,20 @@ Kakusu **never samples interior secret pixels** when rendering a redacted region
 
 Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--release` with `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
 
-### Micro-benchmarks (`cargo xtask bench` / `criterion 0.8.2`)
+### Detection coverage
+
+The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 13 synthetic screenshots, including wrapped headers, truncated keys, dense settings, low contrast, scaling and JPEG compression. A region passes only if enabled boxes cover every labeled pixel. Both engines also left all 19 marked safe areas visible.
+
+| OCR engine | Fully covered regions | Unmatched boxes per image | Warm p50 | Warm p95 |
+|---|---:|---:|---:|---:|
+| Pure Rust `ocrs` | 43/43 | 0 | 142.3 ms | 389.3 ms |
+| Apple Vision | 43/43 | 0 | 38.7 ms | 71.1 ms |
+
+One release run per engine used Balanced with 4 px padding. Times include OCR, detection, localization and QR scanning after a blank warm-up. With 13 samples, p95 is the slowest image. First use can be much slower. An unmatched box misses every labeled region. A box can cover extra text and still match, so review the preview before sharing.
+
+In a separate 4K test with a terminal on a flat background, both engines covered all five sensitive regions. `ocrs` also hid the database host when it misread the credential separator.
+
+### Historical micro-benchmarks (`cargo xtask bench` / `criterion 0.8.2`)
 
 | Operation | Median Time |
 |---|---:|
@@ -263,7 +278,7 @@ Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--r
 | Irreversible `Label` rounded chips + AA vector typography (1080p, 5 boxes) | **370 µs** |
 | Clean metadata-free PNG encode (1080p) | **845 µs** |
 
-### End-to-End & Footprint
+### Historical end-to-end results and footprint
 
 | Metric | Measured | Budget |
 |---|---:|---:|
@@ -274,7 +289,7 @@ Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--r
 | Release binary — `kakusu-app` GPUI desktop app (models embedded) | **24 MB** | < 30 MB |
 | Open network sockets (`lsof`) | **0** | **0** |
 
-> **Honest note on RAM:** Release `kakusu-app` uses ~120 MB RSS on macOS while active with Metal shaders + both neural OCR models warm; when closed to the menu bar tray, resident OCR models are automatically unloaded after 60 s of inactivity (reloading in ~10 ms on the next paste, capture, or Auto-Watch hit).
+**Memory on macOS.** The earlier active sample used about 120 MB of resident memory. After closing a 4K preview in an instrumented release build, the tray process still used about 419 MiB. The idle worker unloaded the embedded models after 60 seconds, with little change in resident memory.
 
 ---
 

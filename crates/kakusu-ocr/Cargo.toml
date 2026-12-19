@@ -30,3 +30,6 @@ tracing.workspace = true
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "objc2"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["alloc", "NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSRange", "NSString"] }
+
+[dev-dependencies]
+image = { workspace = true, features = ["jpeg"] }

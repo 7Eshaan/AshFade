@@ -25,7 +25,7 @@ use gpui::{
 use image::RgbImage;
 use kakusu_core::{
     Allowlist, BBox, Confidence, Detection, OcrOutput, Preset, RedactionStyle, Region, SecretKind,
-    detect_qr_codes, redact_in_place,
+    redact_in_place,
 };
 
 use crate::KakusuRuntime;
@@ -613,29 +613,13 @@ impl KakusuWorkspace {
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine.clone();
-        let engine_kind = self.config.ocr_engine;
-        let preset = self.config.preset;
-        let style = self.config.style;
-        let regions = self.config.regions.clone();
-        let custom_rules = self.config.custom_rules.clone();
-        let allowlist = self.config.allowlist.clone();
-        let padding_px = self.config.padding_px;
-        let detect_qr = self.config.detect_qr_codes;
-
+        let config = self.config.clone();
+        let style = config.style;
         let scan_task = cx.spawn_in(window, async move |this, cx| {
             let scan_outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let scan = engine.scan(
-                        &original,
-                        engine_kind,
-                        preset,
-                        &regions,
-                        &custom_rules,
-                        &allowlist,
-                        padding_px,
-                        detect_qr,
-                    )?;
+                    let scan = engine.scan(&original, &config)?;
                     let mut preview = (*original).clone();
                     redact_in_place(&mut preview, &scan.detections, style);
                     let redacted_render = rgb_to_render_image(&preview);
@@ -1054,41 +1038,20 @@ impl KakusuWorkspace {
             && let Some(ocr) = session.ocr.as_ref()
         {
             session.history.push(session.detections.clone());
-            let preserved_manual: Vec<Detection> = session
-                .detections
-                .iter()
-                .filter(|d| d.kind == SecretKind::Manual)
-                .cloned()
-                .collect();
-            let preserved_qr: Vec<Detection> = if refresh_qr {
-                if self.config.detect_qr_codes {
-                    detect_qr_codes(&session.original, self.config.padding_px)
-                } else {
-                    Vec::new()
-                }
-            } else if self.config.detect_qr_codes {
+            let (mut next, matched_texts) =
+                run_detectors_on_ocr(ocr, &session.original, &self.config, refresh_qr);
+            next.extend(
                 session
                     .detections
                     .iter()
-                    .filter(|d| d.kind == SecretKind::QrCode)
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            let (mut next, matched_texts) = run_detectors_on_ocr(
-                ocr,
-                session.original.width(),
-                session.original.height(),
-                self.config.preset,
-                &self.config.regions,
-                &self.config.custom_rules,
-                &self.config.allowlist,
-                self.config.padding_px,
+                    .filter(|d| {
+                        d.kind == SecretKind::Manual
+                            || (!refresh_qr
+                                && self.config.detect_qr_codes
+                                && d.kind == SecretKind::QrCode)
+                    })
+                    .cloned(),
             );
-            next.extend(preserved_manual);
-            next.extend(preserved_qr);
             next.sort_by_key(|d| (d.rect.y, d.rect.x));
             session.detections = next;
             session.matched_texts = matched_texts;

@@ -50,7 +50,7 @@ static CLI_FLAG_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Values that are obviously placeholders/booleans/variable references rather than real secrets.
-fn is_placeholder_value(val: &str) -> bool {
+pub(super) fn is_placeholder_value(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     matches!(
         lower.as_str(),

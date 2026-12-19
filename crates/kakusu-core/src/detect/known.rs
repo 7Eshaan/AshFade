@@ -79,7 +79,7 @@ static CI_PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::builder()
         .ascii_case_insensitive(true)
         .build([
-            "bearer ",
+            "bearer",
             "api-key",
             "accountkey=",
             "hooks.slack.com/services/",
@@ -96,6 +96,14 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             SecretKind::ApiKey,
             Confidence::High,
             "AWS access key ID (`AKIA`/`ASIA` + 16 chars)",
+            1,
+        ),
+        // Truncated access key in a UI. Require an explicit truncation marker.
+        (
+            r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{8,15})(?:…|\.+(?:\s|$))",
+            SecretKind::ApiKey,
+            Confidence::Medium,
+            "Truncated AWS access key ID",
             1,
         ),
         // GitHub tokens (classic + fine-grained)
@@ -318,22 +326,6 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             "PEM private key block (truncated)",
             0,
         ),
-        // Authorization: Bearer <token> — redact only the token value
-        (
-            r"(?i)\bAuthorization\s*:\s*Bearer\s+([A-Za-z0-9._~+/=-]{12,})",
-            SecretKind::Token,
-            Confidence::High,
-            "HTTP `Authorization: Bearer` token",
-            1,
-        ),
-        // HTTP X-API-Key / Api-Key header — redact only the key value
-        (
-            r"(?i)\b(?:x-api-key|api-key)[ \t]*:[ \t]*([A-Za-z0-9._~+/=-]{12,})",
-            SecretKind::ApiKey,
-            Confidence::High,
-            "HTTP `X-API-Key` header value",
-            1,
-        ),
         // Slack incoming webhook URL — redact the secret workspace/bot/token path
         (
             r"https?://hooks\.slack\.com/services/(T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{20,})",
@@ -373,6 +365,67 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
         .collect()
 });
 
+static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:(Authorization\s*:\s*Bearer)\s+|(?:x-api-key|api-key)[ \t]*:[ \t]*)([A-Za-z0-9._~+/=-]{6,})")
+        .expect("valid HTTP credential header regex")
+});
+
+fn detect_headers(text: &str, matches: &mut Vec<TextMatch>) {
+    for caps in HEADER.captures_iter(text) {
+        let Some(value) = caps.get(2) else { continue };
+        let short = value.len() < 12;
+        if super::context::is_placeholder_value(value.as_str())
+            || (short && !value.as_str().bytes().any(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        let (kind, reason) = if caps.get(1).is_some() {
+            (SecretKind::Token, "HTTP `Authorization: Bearer` token")
+        } else {
+            (SecretKind::ApiKey, "HTTP `X-API-Key` header value")
+        };
+        let end = value.end() + header_continuation_len(&text[value.end()..]);
+        matches.push(TextMatch {
+            span: value.start()..end,
+            kind,
+            confidence: if short {
+                Confidence::Medium
+            } else {
+                Confidence::High
+            },
+            reason: reason.into(),
+        });
+    }
+}
+
+/// Extend a header only across immediately following, standalone token-like lines.
+/// Keep the newline in the span so the locator emits separate boxes per row.
+fn header_continuation_len(tail: &str) -> usize {
+    let mut consumed = 0;
+    let mut lines = tail.split_inclusive('\n');
+    let Some(first) = lines.next() else { return 0 };
+    if !first.trim().is_empty() {
+        return 0;
+    }
+    let mut offset = first.len();
+    for line in lines {
+        let token = line.trim();
+        if token.len() < 12
+            || !token.bytes().any(|b| b.is_ascii_digit())
+            || !token.bytes().any(|b| b.is_ascii_alphabetic())
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._~+/-=".contains(&b))
+            || token.trim_end_matches('=').contains('=')
+        {
+            break;
+        }
+        consumed = offset + line.trim_end().len();
+        offset += line.len();
+    }
+    consumed
+}
+
 /// Detects well-known secret formats (cloud keys, `SaaS` tokens, JWTs, PEM blocks, Bearer headers).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KnownFormatDetector;
@@ -391,11 +444,12 @@ impl Detector for KnownFormatDetector {
         }
 
         let mut matches = Vec::new();
+        detect_headers(text, &mut matches);
         for rule in RULES.iter() {
             for caps in rule.regex.captures_iter(text) {
                 if let Some(m) = caps.get(rule.capture_group) {
                     matches.push(TextMatch {
-                        span: m.start()..m.end(),
+                        span: m.range(),
                         kind: rule.kind,
                         confidence: rule.confidence,
                         reason: rule.reason.to_string(),
@@ -498,6 +552,41 @@ mod tests {
             assert!(
                 found.iter().any(|m| m.kind == expected_kind),
                 "expected {expected_kind:?} for sample `{sample}`, got {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_credentials_need_evidence_and_headers_stop_before_unrelated_lines() {
+        let det = KnownFormatDetector;
+        for marker in ["...", "…"] {
+            let line = format!("Key: AKIAIOSFODNN{marker}");
+            let matches = det.detect(&line, Preset::Minimal);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(&line[matches[0].span.clone()], "AKIAIOSFODNN");
+        }
+        for line in [
+            "AKIAIOSFODNN",
+            "AKIAIOSF...",
+            "Authorization: Bearer example",
+            "X-API-Key: placeholder",
+            "Bearer fake864",
+            "Authorization: Bearer ${TOKEN}",
+        ] {
+            assert_eq!(det.detect(line, Preset::Balanced), Vec::new());
+        }
+        for after in [
+            "Content-Type: application/json",
+            "PUBLIC_PORT=8080",
+            "some normal text",
+            "\nextraLine99999",
+        ] {
+            let text = format!("Authorization: Bearer fake864\r\n  fakeContinuation5678\n{after}");
+            let found = det.detect(&text, Preset::Minimal);
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                &text[found[0].span.clone()],
+                "fake864\r\n  fakeContinuation5678"
             );
         }
     }

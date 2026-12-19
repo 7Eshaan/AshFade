@@ -22,5 +22,5 @@ pub use detect::{
     detectors_with_custom,
 };
 pub use ocr::{BBox, OcrBackend, OcrError, OcrOutput, TextLine, Word};
-pub use pipeline::{Pipeline, PipelineConfig, PipelineError, PipelineOutput};
+pub use pipeline::{Pipeline, PipelineConfig, PipelineError, PipelineOutput, detect_from_ocr};
 pub use redact::{RedactError, RedactionStyle, encode_clean_png, redact_in_place};

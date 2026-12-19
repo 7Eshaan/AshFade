@@ -60,24 +60,25 @@ impl OcrBackend for AppleVisionBackend {
     }
 
     fn recognize(&self, image: &RgbImage) -> Result<OcrOutput, OcrError> {
-        let (orig_w, orig_h) = image.dimensions();
-        if orig_w == 0 || orig_h == 0 {
-            return Ok(OcrOutput::default());
-        }
-
-        // Fast uncompressed/fast-zlib PNG in RAM (zero temp files, zero CGDataProvider lifetimes).
-        let mut png_bytes = Vec::with_capacity((orig_w as usize) * (orig_h as usize));
-        let encoder = PngEncoder::new_with_quality(
-            &mut png_bytes,
-            CompressionType::Fast,
-            PngFilter::NoFilter,
-        );
-        encoder
-            .write_image(image.as_raw(), orig_w, orig_h, ExtendedColorType::Rgb8)
-            .map_err(|err| OcrError::Backend(format!("encoding frame for Apple Vision: {err}")))?;
-
-        autoreleasepool(|_| run_vision_request(&png_bytes, orig_w, orig_h))
+        crate::recognize_content(image, recognize_frame)
     }
+}
+
+fn recognize_frame(image: &RgbImage) -> Result<OcrOutput, OcrError> {
+    let (orig_w, orig_h) = image.dimensions();
+    if orig_w == 0 || orig_h == 0 {
+        return Ok(OcrOutput::default());
+    }
+
+    // Fast uncompressed/fast-zlib PNG in RAM (zero temp files, zero CGDataProvider lifetimes).
+    let mut png_bytes = Vec::with_capacity((orig_w as usize) * (orig_h as usize));
+    let encoder =
+        PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, PngFilter::NoFilter);
+    encoder
+        .write_image(image.as_raw(), orig_w, orig_h, ExtendedColorType::Rgb8)
+        .map_err(|err| OcrError::Backend(format!("encoding frame for Apple Vision: {err}")))?;
+
+    autoreleasepool(|_| run_vision_request(&png_bytes, orig_w, orig_h))
 }
 
 fn run_vision_request(png_bytes: &[u8], img_w: u32, img_h: u32) -> Result<OcrOutput, OcrError> {

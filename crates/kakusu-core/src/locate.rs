@@ -12,6 +12,10 @@ use std::ops::Range;
 use crate::detect::{Detection, TextMatch};
 use crate::ocr::{BBox, OcrOutput, Word};
 
+/// Receives only single-line, unambiguous matched values for local review.
+/// Values may be sensitive. Never log them or include them in detection reports.
+pub type MatchVisitor<'a> = dyn FnMut(BBox, &str) + 'a;
+
 /// Indexed text representation of an [`OcrOutput`] preserving the exact mapping
 /// from UTF-8 byte offsets back to `(line_idx, word_idx)` and pixel boxes.
 #[derive(Debug, Clone)]
@@ -67,18 +71,33 @@ impl DocumentIndex {
         image_width: u32,
         image_height: u32,
     ) -> Vec<Detection> {
+        self.locate_with_values(matches, padding_px, image_width, image_height, None)
+    }
+
+    pub(crate) fn locate_with_values(
+        &self,
+        matches: &[TextMatch],
+        padding_px: u32,
+        image_width: u32,
+        image_height: u32,
+        values: Option<&mut MatchVisitor<'_>>,
+    ) -> Vec<Detection> {
         let mut raw_detections = Vec::new();
+        let mut sources = Vec::new();
 
         for m in matches {
-            if m.span.is_empty() || m.span.end > self.text.len() {
+            if m.span.is_empty() || self.text.get(m.span.clone()).is_none() {
                 continue;
             }
 
             // Collect per-line union boxes for every word overlapping `m.span`.
             let mut per_line: Vec<(usize, BBox)> = Vec::new();
-            for iw in &self.words {
-                if iw.byte_range.end <= m.span.start || iw.byte_range.start >= m.span.end {
-                    continue;
+            let first = self
+                .words
+                .partition_point(|w| w.byte_range.end <= m.span.start);
+            for iw in &self.words[first..] {
+                if iw.byte_range.start >= m.span.end {
+                    break;
                 }
 
                 let local_start = m.span.start.saturating_sub(iw.byte_range.start);
@@ -102,6 +121,9 @@ impl DocumentIndex {
             for (_, rect) in per_line {
                 let padded = rect.padded(padding_px, image_width, image_height);
                 if padded.width > 0 && padded.height > 0 {
+                    if values.is_some() {
+                        sources.push((padded, self.text[m.span.clone()].trim()));
+                    }
                     raw_detections.push(Detection {
                         kind: m.kind,
                         confidence: m.confidence,
@@ -113,7 +135,25 @@ impl DocumentIndex {
             }
         }
 
-        merge_overlapping_detections(raw_detections)
+        let detections = merge_overlapping_detections(raw_detections);
+        if let Some(visit) = values {
+            // A merged or overlapping box must never persist an arbitrary token.
+            for d in &detections {
+                let r = d.rect;
+                let mut candidates = sources.iter().filter_map(|&(b, text)| {
+                    (b.x < r.right() && r.x < b.right() && b.y < r.bottom() && r.y < b.bottom())
+                        .then_some(text)
+                });
+                if let Some(value) = candidates.next()
+                    && !value.is_empty()
+                    && !value.contains('\n')
+                    && candidates.all(|other| other == value)
+                {
+                    visit(r, value);
+                }
+            }
+        }
+        detections
     }
 }
 

@@ -311,7 +311,10 @@ fn build_pipeline_settings(
 
     let mut allowlist = project.allowlist.unwrap_or_default();
     for entry in &common.allow {
-        if entry.contains('.') && !entry.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        if entry.contains('.')
+            && !entry.contains('@')
+            && !entry.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
             allowlist.allow_domain(entry.clone());
         } else {
             allowlist.allow_exact(entry.clone());

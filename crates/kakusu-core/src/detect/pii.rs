@@ -83,10 +83,11 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
     for caps in EMAIL_RE.captures_iter(text) {
         if let Some(m) = caps.get(1) {
             // Skip `user:pass@host` inside URLs / DB connection strings (handled by `ContextDetector`).
-            let token_start = text[..m.start()]
-                .rfind(|c: char| c.is_whitespace())
-                .map_or(0, |idx| idx + 1);
-            if text[token_start..m.start()].contains("://") {
+            let prefix = text[..m.start()]
+                .rsplit(char::is_whitespace)
+                .next()
+                .unwrap_or_default();
+            if prefix.contains("://") {
                 continue;
             }
             let tld = m.as_str().rsplit('.').next().unwrap_or("");
@@ -232,6 +233,13 @@ fn detect_host_identities(text: &str, matches: &mut Vec<TextMatch>) {
 mod tests {
     use super::PiiDetector;
     use crate::detect::{Detector, Preset, SecretKind};
+
+    #[test]
+    fn email_after_multibyte_space_has_valid_byte_offsets() {
+        let text = "Owner:\u{2003}dev@widget.test";
+        let found = PiiDetector.detect(text, Preset::Balanced);
+        assert_eq!(&text[found[0].span.clone()], "dev@widget.test");
+    }
 
     #[test]
     fn detects_emails_ips_macs_cards_ibans_and_paths() {

@@ -27,6 +27,13 @@ static PROMPT_PAIR_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid prompt identity regex")
 });
 
+// Some terminals show the output inline. OCR can confuse the first glyph
+// of a username with another letter, defeating exact identity propagation.
+static WHOAMI_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*whoami[ \t]*:[ \t]*([a-z_][a-z0-9._-]{3,31})(?:\s|$)")
+        .expect("valid inline whoami regex")
+});
+
 /// Propagates discovered terminal usernames and hostnames consistently across a screenshot.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct IdentityConsistencyDetector;
@@ -78,6 +85,25 @@ impl Detector for IdentityConsistencyDetector {
         }
 
         let mut matches = Vec::new();
+        for caps in WHOAMI_RE.captures_iter(text) {
+            let Some(value) = caps.get(1) else { continue };
+            if usernames.iter().any(|user| {
+                user.len() == value.len()
+                    && user
+                        .bytes()
+                        .zip(value.as_str().bytes())
+                        .filter(|(a, b)| a != b)
+                        .count()
+                        == 1
+            }) {
+                matches.push(TextMatch {
+                    span: value.range(),
+                    kind: SecretKind::HostPath,
+                    confidence: Confidence::Medium,
+                    reason: "Username in whoami output resembles a terminal identity".into(),
+                });
+            }
+        }
         for user in &usernames {
             find_whole_tokens(
                 text,
@@ -214,6 +240,23 @@ const fn is_ident_byte(b: u8) -> bool {
 mod tests {
     use super::IdentityConsistencyDetector;
     use crate::detect::{Detector, Preset, SecretKind};
+
+    #[test]
+    fn fuzzy_username_requires_a_matching_anchor_and_explicit_whoami_label() {
+        let text = "/Users/jdoe/app\nwhoami: idoe\nwhoami: joel\nowner: idoe";
+        let matches = IdentityConsistencyDetector.detect(text, Preset::Balanced);
+        let variants: Vec<_> = matches
+            .iter()
+            .filter(|m| &text[m.span.clone()] == "idoe")
+            .collect();
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0].span.start, text.find("idoe").unwrap());
+        assert!(!matches.iter().any(|m| &text[m.span.clone()] == "joel"));
+        assert_eq!(
+            IdentityConsistencyDetector.detect("whoami: idoe", Preset::Balanced),
+            Vec::new()
+        );
+    }
 
     #[test]
     fn propagates_username_and_hostname_across_lines() {
