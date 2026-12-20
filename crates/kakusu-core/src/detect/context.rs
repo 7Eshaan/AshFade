@@ -30,14 +30,14 @@ static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid URL credentials regex")
 });
 
-/// Matches secret query parameters in browser URLs, curl commands, and `DevTools` logs
-/// (e.g., `?api_key=...`, `&access_token=...`, `&X-Amz-Signature=...`).
+/// Matches URL query parameters (`?name=value` / `&name=value`) and whitespace-preceded
+/// AWS `SigV4` query parameters (`X-Amz-Signature=value`).
 /// Captures group 1 or 2: parameter name, group 3: parameter value only.
-static URL_QUERY_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+static URL_QUERY_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(?:[?&][ \t]*([A-Za-z0-9._-]*?(?:api[_-]?key|apikey|token|secret|password|passwd|s[i1l]gnature|credential)[A-Za-z0-9._-]*|(?:[A-Za-z0-9._-]*[_-])?(?:sig|o?auth|key)(?:[_-][A-Za-z0-9._-]*)?)|(?:^|[\s?&])(x[-–—_]am[z2][-–—_](?:s[i1l]g[a-z0-9._-]*|security[-–—_]?token|cred[a-z0-9._-]*)))[ \t]*[=:][ \t]*([^&#\s"'<>]{6,})"#,
+        r#"(?i)(?:[?&][ \t]*([^&#=\s"'<>]{1,64})|(?:^|[\s?&])(x[-–—_·•]am[z27][-–—_·•][a-z0-9._-]{3,32}))[ \t]*=[ \t]*([^&#\s"'<>]{6,})"#,
     )
-    .expect("valid URL query secret regex")
+    .expect("valid URL query parameter regex")
 });
 
 /// Matches CLI secret flags in terminal screenshots (`--token <val>`, `--password=<val>`,
@@ -151,6 +151,57 @@ fn is_harmless_query_param(param: &str) -> bool {
         || HARMLESS_QUERY.iter().any(|h| param.eq_ignore_ascii_case(h))
 }
 
+fn is_secret_query_param(param: &str) -> bool {
+    if is_harmless_query_param(param) {
+        return false;
+    }
+    let lower = param.to_ascii_lowercase();
+    if [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "apikey",
+        "credential",
+        "signatur",
+        "s1gnatur",
+        "slgnatur",
+        "siqnatur",
+        "si9natur",
+        "sigrature",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return true;
+    }
+
+    let segs: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segs
+        .iter()
+        .any(|s| matches!(*s, "sig" | "auth" | "oauth" | "key"))
+    {
+        return true;
+    }
+    // AWS SigV4 query parameters (`X-Amz-Signature`, `X-Amz-Security-Token`, `X-Amz-Credential`),
+    // tolerant of 1-character OCR substitutions in the prefix or suffix.
+    segs.len() >= 3
+        && segs[0] == "x"
+        && segs[1].starts_with("am")
+        && segs[1].len() <= 4
+        && (segs[2].starts_with("sig")
+            || segs[2].starts_with("s1g")
+            || segs[2].starts_with("slg")
+            || segs[2].starts_with("siq")
+            || segs[2].starts_with("si9")
+            || segs[2].starts_with("sec")
+            || segs[2].starts_with("cred")
+            || segs[2].starts_with("tok"))
+}
+
 fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
     if !text.contains(['=', ':']) {
         return;
@@ -250,20 +301,21 @@ impl Detector for ContextDetector {
         }
 
         if text.contains(['=', ':']) && (text.contains(['?', '&']) || text.contains('-')) {
-            for caps in URL_QUERY_SECRET_REGEX.captures_iter(text) {
+            for caps in URL_QUERY_PARAM_RE.captures_iter(text) {
                 let Some(param) = caps.get(1).or_else(|| caps.get(2)) else {
                     continue;
                 };
                 let Some(val) = caps.get(3) else { continue };
+                let param_str = param.as_str();
                 let val_str = val.as_str();
-                if is_harmless_query_param(param.as_str())
+                if !is_secret_query_param(param_str)
                     || is_placeholder_value(val_str)
                     || val_str.starts_with('$')
                 {
                     continue;
                 }
                 // For bare `key=...` in URLs, require digits or >= 16 chars to avoid harmless words.
-                if param.as_str().eq_ignore_ascii_case("key")
+                if param_str.eq_ignore_ascii_case("key")
                     && val_str.len() < 16
                     && !val_str.bytes().any(|b| b.is_ascii_digit())
                 {
@@ -273,7 +325,7 @@ impl Detector for ContextDetector {
                     span: val.start()..val.end(),
                     kind: SecretKind::EnvSecret,
                     confidence: Confidence::High,
-                    reason: format!("Secret URL query parameter `{}`", param.as_str()),
+                    reason: format!("Secret URL query parameter `{param_str}`"),
                 });
             }
         }
@@ -372,7 +424,7 @@ mod tests {
         let slices: Vec<&str> = m.iter().map(|x| &url[x.span.clone()]).collect();
         assert_eq!(slices, vec!["fake_query_key_9988", "deadbeef0123456789"]);
 
-        let ocr_url = "https://api.acme-cloud.dev/v2/export?api_key=fake_url_secret_8842&X-Am2-S1gnature=deadbeef99887766";
+        let ocr_url = "https://api.acme-cloud.dev/v2/export?api_key=fake_url_secret_8842&X·Amz·Siqnaturo=deadbeef99887766";
         let m_ocr = det.detect(ocr_url, Preset::Balanced);
         let ocr_vals: Vec<&str> = m_ocr.iter().map(|x| &ocr_url[x.span.clone()]).collect();
         assert_eq!(ocr_vals, vec!["fake_url_secret_8842", "deadbeef99887766"]);

@@ -296,8 +296,21 @@ fn ocr_shape_summary(ocr: &kakusu_core::OcrOutput) -> String {
                     }
                 }
             }
+            let mut query_keys: Vec<(String, usize)> = Vec::new();
+            for w in &line.words {
+                for part in w.text.split(['?', '&']).skip(1) {
+                    if let Some((k, v)) = part.split_once('=') {
+                        query_keys.push((k.chars().take(24).collect(), v.chars().count()));
+                    }
+                }
+            }
+            let keys_note = if query_keys.is_empty() {
+                String::new()
+            } else {
+                format!(" qkeys={query_keys:?}")
+            };
             format!(
-                "(y={} h={} w={} words={} chars={} eq={} amp={} at={} dot={})",
+                "(y={} h={} w={} words={} chars={} eq={} amp={} at={} dot={}{})",
                 line.bbox.y,
                 line.bbox.height,
                 line.bbox.width,
@@ -306,7 +319,8 @@ fn ocr_shape_summary(ocr: &kakusu_core::OcrOutput) -> String {
                 eq,
                 amp,
                 at,
-                dot
+                dot,
+                keys_note
             )
         })
         .collect();
