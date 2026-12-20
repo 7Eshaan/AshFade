@@ -35,7 +35,7 @@ static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 /// Captures group 1 or 2: parameter name, group 3: parameter value only.
 static URL_QUERY_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(?:[?&][ \t]*([A-Za-z0-9._-]*?(?:api[_-]?key|apikey|token|secret|password|passwd|s[i1l]gnature|credential)[A-Za-z0-9._-]*|(?:[A-Za-z0-9._-]*[_-])?(?:sig|o?auth|key)(?:[_-][A-Za-z0-9._-]*)?)|(?:^|[\s?&])(x[-–—_]am[z2][-–—_](?:s[i1l]gnature|security[-–—_]token|credential)))[ \t]*=[ \t]*([^&#\s"'<>]{6,})"#,
+        r#"(?i)(?:[?&][ \t]*([A-Za-z0-9._-]*?(?:api[_-]?key|apikey|token|secret|password|passwd|s[i1l]gnature|credential)[A-Za-z0-9._-]*|(?:[A-Za-z0-9._-]*[_-])?(?:sig|o?auth|key)(?:[_-][A-Za-z0-9._-]*)?)|(?:^|[\s?&])(x[-–—_]am[z2][-–—_](?:s[i1l]g[a-z0-9._-]*|security[-–—_]?token|cred[a-z0-9._-]*)))[ \t]*[=:][ \t]*([^&#\s"'<>]{6,})"#,
     )
     .expect("valid URL query secret regex")
 });
@@ -249,7 +249,7 @@ impl Detector for ContextDetector {
             }
         }
 
-        if text.contains('=') {
+        if text.contains(['=', ':']) && (text.contains(['?', '&']) || text.contains('-')) {
             for caps in URL_QUERY_SECRET_REGEX.captures_iter(text) {
                 let Some(param) = caps.get(1).or_else(|| caps.get(2)) else {
                     continue;

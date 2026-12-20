@@ -280,25 +280,33 @@ fn ocr_shape_summary(ocr: &kakusu_core::OcrOutput) -> String {
         .iter()
         .map(|line| {
             let mut chars = 0usize;
-            let mut eq = false;
-            let mut at = false;
-            let mut dot = false;
+            let mut eq = 0usize;
+            let mut amp = 0usize;
+            let mut at = 0usize;
+            let mut dot = 0usize;
             for w in &line.words {
-                chars += w.text.chars().count();
-                eq |= w.text.contains('=');
-                at |= w.text.contains('@');
-                dot |= w.text.contains('.');
+                for c in w.text.chars() {
+                    chars += 1;
+                    match c {
+                        '=' => eq += 1,
+                        '&' => amp += 1,
+                        '@' => at += 1,
+                        '.' => dot += 1,
+                        _ => {}
+                    }
+                }
             }
             format!(
-                "(y={} h={} w={} words={} chars={} eq={} at={} dot={})",
+                "(y={} h={} w={} words={} chars={} eq={} amp={} at={} dot={})",
                 line.bbox.y,
                 line.bbox.height,
                 line.bbox.width,
                 line.words.len(),
                 chars,
-                u8::from(eq),
-                u8::from(at),
-                u8::from(dot)
+                eq,
+                amp,
+                at,
+                dot
             )
         })
         .collect();

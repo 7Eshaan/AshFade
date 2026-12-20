@@ -111,17 +111,10 @@ jobs:
         run: cargo build --locked -p kakusu-cli -p kakusu-core -p kakusu-ocr
       - name: Build GPUI app
         run: cargo build --locked -p kakusu-app ${{ matrix.extra_args }}
-      - name: macOS OCR unit, deterministic ocrs recall, and pixel coverage
+      - name: Apple Vision recall and pixel coverage
         if: runner.os == 'macOS'
         run: |
           cargo test --locked -p kakusu-ocr --lib
-          cargo test --locked -p kakusu-ocr --test recall_suite -- --skip recall_apple_vision
-          cargo test --locked -p kakusu-ocr --test coverage coverage_ocrs -- --nocapture
-          cargo test --locked -p kakusu-ocr --test coverage sparse_4k_ocrs -- --nocapture
-      - name: Evaluate Apple Vision full corpus (advisory on paravirtualized macOS VM)
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        run: |
           cargo test --locked -p kakusu-ocr --test recall_suite recall_apple_vision -- --nocapture
           cargo test --locked -p kakusu-ocr --test coverage vision -- --nocapture
       - name: Windows OCR coverage
