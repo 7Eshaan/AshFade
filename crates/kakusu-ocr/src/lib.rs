@@ -7,8 +7,8 @@
 mod retry;
 mod url;
 
+use image::RgbImage;
 use image::imageops::FilterType;
-use image::{Rgb, RgbImage};
 use kakusu_core::{BBox, OcrBackend, OcrError, OcrOutput, TextLine, Word};
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
 use rten::Model;
@@ -185,19 +185,19 @@ impl OcrsBackend {
         }
 
         let mut work = if scale > 1 {
-            image::imageops::resize(
+            std::borrow::Cow::Owned(image::imageops::resize(
                 image,
                 orig_w.saturating_mul(scale),
                 orig_h.saturating_mul(scale),
                 FilterType::CatmullRom,
-            )
+            ))
         } else {
-            image.clone()
+            std::borrow::Cow::Borrowed(image)
         };
 
         if invert_dark {
-            for pixel in work.pixels_mut() {
-                *pixel = Rgb([255 - pixel[0], 255 - pixel[1], 255 - pixel[2]]);
+            for channel in work.to_mut().as_mut() {
+                *channel = 255 - *channel;
             }
         }
 
@@ -753,6 +753,7 @@ impl OcrBackend for StubOcrBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgb;
 
     #[test]
     fn tall_artifact_cannot_merge_separate_rows() {

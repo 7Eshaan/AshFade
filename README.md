@@ -154,7 +154,7 @@ Use Kakusu to prepare a window for your recorder, stream or screen-watching agen
 
 **Strict mode** holds the last protected image during analysis and publishes the exact frame scanned. It skips intermediate frames under load. Output rate and latency depend on OCR and scene complexity. A failed analysis produces black output. Previously detected areas can stay covered after movement. OCR can still miss secrets, especially small text. Use exclusions and pins for sensitive material. The upper right stays covered for notifications.
 
-**Auto-start** optionally watches an app launch, including when already running at Kakusu startup. It cannot detect recording activity. New applications require a fresh session. Editing pins preserves the capture scope. **Desktop boxes** are optional local hints that can lag or be absent from another app's capture.
+**Auto-start** optionally watches an app launch, including when already running at Kakusu startup. It cannot detect recording activity. New applications require a fresh session. Editing pins preserves the capture scope. Changing the OCR engine, regional rules, barcode scanning or effective Shield padding (minimum 8 px) stops the preview until you restart Shield. **Desktop boxes** are optional local hints that can lag or be absent from another app's capture.
 
 ### Agent Shield for macOS (source builds)
 

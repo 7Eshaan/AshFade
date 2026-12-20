@@ -79,6 +79,9 @@ main() {
 
     target="$(detect_target)"
     version="$(resolve_version)"
+    case "$version" in
+        ''|*[!a-zA-Z0-9._+-]*) fail "invalid Kakusu release tag" ;;
+    esac
     archive="kakusu-${version}-${target}.tar.gz"
     base_url="https://github.com/${REPO}/releases/download/${version}"
 

@@ -23,6 +23,9 @@ function Resolve-Version {
 }
 
 $Version = Resolve-Version
+if ($Version -cnotmatch '^[a-zA-Z0-9._+-]+\z') {
+    throw "Invalid Kakusu release tag."
+}
 $Archive = "kakusu-$Version-$Target.zip"
 $BaseUrl = "https://github.com/$Repo/releases/download/$Version"
 
@@ -37,7 +40,8 @@ try {
     Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath
     Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath
 
-    $ExpectedLine = Get-Content $SumsPath | Where-Object { $_ -match [regex]::Escape($Archive) } | Select-Object -First 1
+    $EntryPattern = '^[a-fA-F0-9]{64}\s+\*?' + [regex]::Escape($Archive) + '$'
+    $ExpectedLine = Get-Content $SumsPath | Where-Object { $_ -cmatch $EntryPattern } | Select-Object -First 1
     if (-not $ExpectedLine) {
         throw "Checksum entry for $Archive not found in SHA256SUMS.txt"
     }

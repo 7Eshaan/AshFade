@@ -15,7 +15,7 @@ use crate::detect::{Confidence, Detector, Preset, SecretKind, TextMatch};
 
 /// Matches `/Users/<name>/...`, `/home/<name>/...`, or `C:\Users\<name>\...`.
 static HOME_USER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:/(?:Users|home)/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]{4,32})(?:[/\\]|$)")
+    Regex::new(r"(?:/(?:Users|home)/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]{4,32})(?:[/\\]|\s|$)")
         .expect("valid home path regex")
 });
 
@@ -108,17 +108,20 @@ impl Detector for IdentityConsistencyDetector {
             find_whole_tokens(
                 text,
                 user,
-                false,
                 "Consistent username redaction (matches terminal/path identity)",
                 &mut matches,
             );
         }
 
+        let folded = if hostnames.is_empty() {
+            String::new()
+        } else {
+            text.to_ascii_lowercase()
+        };
         for host in &hostnames {
             find_whole_tokens(
-                text,
-                host,
-                true,
+                &folded,
+                &host.to_ascii_lowercase(),
                 "Consistent hostname redaction (matches terminal prompt)",
                 &mut matches,
             );
@@ -182,13 +185,7 @@ fn is_personal_identity(token: &str) -> bool {
     )
 }
 
-fn find_whole_tokens(
-    text: &str,
-    needle: &str,
-    case_insensitive: bool,
-    reason: &str,
-    out: &mut Vec<TextMatch>,
-) {
+fn find_whole_tokens(text: &str, needle: &str, reason: &str, out: &mut Vec<TextMatch>) {
     if needle.is_empty() {
         return;
     }
@@ -196,23 +193,8 @@ fn find_whole_tokens(
     let bytes = text.as_bytes();
     let needle_len = needle.len();
 
-    let haystack_lower;
-    let needle_lower;
-    let (hay, pat) = if case_insensitive {
-        haystack_lower = text.to_ascii_lowercase();
-        needle_lower = needle.to_ascii_lowercase();
-        (haystack_lower.as_str(), needle_lower.as_str())
-    } else {
-        (text, needle)
-    };
-
-    // Guard against differing byte lengths on non-ASCII lowercase mappings (our needles are ASCII).
-    if hay.len() != text.len() || pat.len() != needle_len {
-        return;
-    }
-
     let mut offset = 0usize;
-    while let Some(rel) = hay[offset..].find(pat) {
+    while let Some(rel) = text[offset..].find(needle) {
         let start = offset + rel;
         let end = start + needle_len;
 

@@ -466,3 +466,65 @@ trigger=""
     fs::remove_dir(dir).unwrap();
     fs::remove_dir(root).unwrap();
 }
+
+#[test]
+fn batch_rejects_colliding_png_paths_before_any_write() {
+    let root = std::env::temp_dir().join(format!("kakusu-collision-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for name in ["shot.jpg", "shot.png"] {
+        fs::copy(fixture_path(), root.join(name)).unwrap();
+    }
+    let dest = root.join("clean");
+    let output = Command::new(kakusu_bin())
+        .arg(&root)
+        .arg("-o")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("multiple inputs"));
+    assert!(!dest.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn batch_skips_cycles_and_existing_nested_output_and_refuses_output_links() {
+    let root = std::env::temp_dir().join(format!("kakusu-cycle-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(&root, root.join("again")).unwrap();
+    fs::copy(fixture_path(), root.join("shot.png")).unwrap();
+    let dest = root.join("clean");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("old.png"), b"invalid").unwrap();
+    let mut cmd = Command::new(kakusu_bin());
+    cmd.arg(&root).arg("-o").arg(&dest);
+    assert!(cmd.output().unwrap().status.success());
+    assert!(dest.join("shot.png").is_file());
+    assert!(!dest.join("clean").exists());
+    fs::remove_file(dest.join("shot.png")).unwrap();
+    std::os::unix::fs::symlink(dest.join("old.png"), dest.join("shot.png")).unwrap();
+    assert_eq!(cmd.output().unwrap().status.code(), Some(2));
+    assert_eq!(fs::read(dest.join("old.png")).unwrap(), b"invalid");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn invalid_regex_never_echoes_the_pattern_or_rule_name() {
+    let root = std::env::temp_dir().join(format!("kakusu-regex-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join(".kakusu.toml"),
+        "[[custom_rules]]\nname='fakePrivateName'\npattern='fakePrivatePattern('",
+    )
+    .unwrap();
+    let output = Command::new(kakusu_bin())
+        .current_dir(&root)
+        .arg("check")
+        .arg(fixture_path())
+        .output()
+        .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("fakePrivate"));
+}

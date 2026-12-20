@@ -140,7 +140,12 @@ impl AppConfig {
                 return None;
             }
             if !fields.contains_key("live") {
-                if raw.starts_with("# Kakusu preferences") || fields.is_empty() {
+                if raw
+                    .trim_start_matches('\u{feff}')
+                    .trim_start()
+                    .starts_with("# Kakusu preferences")
+                    || fields.is_empty()
+                {
                     return None;
                 }
                 // A pre-Shield file may be a hand-written subset of screenshot
@@ -284,6 +289,9 @@ mod tests {
             "[live]\nonly='org.fake.Test'",
             "bad=[",
             valid.split("# End").next().unwrap(),
+            &format!("  {}", valid.split("# End").next().unwrap()),
+            "# Kakusu preferences v1\nstyle='blur' # End Kakusu preferences",
+            "  # Kakusu preferences v1\nstyle='blur'\n# End Kakusu preferences",
         ] {
             std::fs::write(&path, invalid).unwrap();
             assert!(AppConfig::load_from(&path).is_none());

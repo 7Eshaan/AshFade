@@ -1,7 +1,7 @@
 //! PII and host-identity detectors: emails, phones, IPs, MACs, credit cards (Luhn),
 //! IBANs (mod-97), terminal prompts (`user@host`), and home-directory paths.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -21,7 +21,9 @@ static IPV4_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static IPV6_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b((?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)\b")
+    // Include compressed leading/trailing groups and embedded IPv4. The
+    // standard parser checks group counts and rejects MACs and timestamps.
+    Regex::new(r"(?:\b[0-9a-fA-F]{1,4}:|::)[0-9a-fA-F:]*:[0-9a-fA-F:.]*|::[0-9a-fA-F:.]+")
         .expect("valid ipv6 regex")
 });
 
@@ -46,7 +48,7 @@ static IBAN_CANDIDATE_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// Matches `/Users/<name>/...`, `/home/<name>/...`, or `C:\Users\<name>\...`.
 /// Captures group 1: the username segment only.
 static HOME_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:/(?:Users|home)/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]{2,32})(?:[/\\]|$)")
+    Regex::new(r"(?:/(?:Users|home)/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]{2,32})(?:[/\\]|\s|$)")
         .expect("valid home path regex")
 });
 
@@ -87,7 +89,9 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
                 .rsplit(char::is_whitespace)
                 .next()
                 .unwrap_or_default();
-            if prefix.contains("://") {
+            if prefix.rsplit_once("://").is_some_and(|(_, authority)| {
+                authority.contains(':') && !authority.contains(['/', '?', '#', '@'])
+            }) {
                 continue;
             }
             let tld = m.as_str().rsplit('.').next().unwrap_or("");
@@ -137,10 +141,11 @@ fn detect_network_addresses(text: &str, matches: &mut Vec<TextMatch>) {
         }
     }
 
-    for caps in IPV6_RE.captures_iter(text) {
-        if let Some(m) = caps.get(1) {
+    for m in IPV6_RE.find_iter(text) {
+        let address = m.as_str().trim_end_matches('.');
+        if address.parse::<Ipv6Addr>().is_ok() {
             matches.push(TextMatch {
-                span: m.start()..m.end(),
+                span: m.start()..m.start() + address.len(),
                 kind: SecretKind::NetworkAddress,
                 confidence: Confidence::Medium,
                 reason: "IPv6 address".into(),
@@ -235,6 +240,17 @@ mod tests {
     use crate::detect::{Detector, Preset, SecretKind};
 
     #[test]
+    fn url_credentials_are_handled_by_context_but_query_and_path_emails_are_pii() {
+        let text = "postgres://admin:demo@db.test/users/dev@widget.test?to=qa@widget.test";
+        let found: Vec<_> = PiiDetector
+            .detect(text, Preset::Balanced)
+            .into_iter()
+            .map(|m| &text[m.span])
+            .collect();
+        assert_eq!(found, ["dev@widget.test", "qa@widget.test"]);
+    }
+
+    #[test]
     fn email_after_multibyte_space_has_valid_byte_offsets() {
         let text = "Owner:\u{2003}dev@widget.test";
         let found = PiiDetector.detect(text, Preset::Balanced);
@@ -269,6 +285,27 @@ phone: +1 415-555-0199
             .find(|m| &text[m.span.clone()] == "jdoe")
             .expect("should redact username segment in /Users/jdoe/");
         assert_eq!(path_match.kind, SecretKind::HostPath);
+    }
+
+    #[test]
+    fn detects_compressed_ipv6_addresses_and_paths_at_line_breaks() {
+        let text =
+            "[::1] 2001:db8:: 2001:db8::42. [::ffff:203.0.113.42] 12:30:59 /home/fakeuser\nnext";
+        let found: Vec<_> = PiiDetector
+            .detect(text, Preset::Balanced)
+            .into_iter()
+            .map(|m| &text[m.span])
+            .collect();
+        for needle in [
+            "::1",
+            "2001:db8::",
+            "2001:db8::42",
+            "::ffff:203.0.113.42",
+            "fakeuser",
+        ] {
+            assert!(found.contains(&needle), "{found:?}");
+        }
+        assert!(!found.contains(&"12:30:59"));
     }
 
     #[test]

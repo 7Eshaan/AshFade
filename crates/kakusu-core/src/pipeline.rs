@@ -83,7 +83,7 @@ pub fn detect_from_ocr(
                 .into_iter()
                 .filter(|m| {
                     index.text.get(m.span.clone()).is_some_and(|value| {
-                        !value.trim().is_empty() && !config.allowlist.is_allowed(value)
+                        !value.trim().is_empty() && !config.allowlist.allows_match(value, m.kind)
                     })
                 }),
         );

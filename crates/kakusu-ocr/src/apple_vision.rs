@@ -176,9 +176,9 @@ fn perform_request(ns_data: &NSData, img_w: u32, img_h: u32) -> Result<OcrOutput
 
     // SAFETY: `results` returns `NSArray<VNRecognizedTextObservation *>` (or `nil`).
     let results: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*request, results] };
-    let Some(observations) = results else {
-        return Ok(OcrOutput::default());
-    };
+    // An empty array is a valid blank frame. Missing results cannot authorize export.
+    let observations =
+        results.ok_or_else(|| OcrError::Backend("Apple Vision returned no result array".into()))?;
 
     let count = observations.count();
     let mut lines = Vec::with_capacity(count);

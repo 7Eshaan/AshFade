@@ -111,7 +111,8 @@ impl DocumentIndex {
                     continue;
                 }
 
-                if let Some((_, existing)) = per_line.iter_mut().find(|(l, _)| *l == iw.line_idx) {
+                if let Some((_, existing)) = per_line.last_mut().filter(|(l, _)| *l == iw.line_idx)
+                {
                     *existing = existing.union(sub_box);
                 } else {
                     per_line.push((iw.line_idx, sub_box));

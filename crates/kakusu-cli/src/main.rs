@@ -12,6 +12,7 @@
 #[cfg(target_os = "macos")]
 mod agent;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,8 +23,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use image::RgbImage;
 use kakusu_core::{
-    Allowlist, CustomRule, Detection, OcrBackend, OcrError, OcrOutput, Pipeline, PipelineConfig,
-    Preset, RedactionStyle, Region, detectors_with_custom, encode_clean_png,
+    Allowlist, CustomRule, CustomRuleError, Detection, OcrBackend, OcrError, OcrOutput, Pipeline,
+    PipelineConfig, Preset, RedactionStyle, Region, detectors_with_custom, encode_clean_png,
+    redact_in_place,
 };
 use kakusu_ocr::OcrsBackend;
 use serde::{Deserialize, Serialize};
@@ -284,18 +286,17 @@ struct CheckReport {
 }
 
 fn load_project_config(explicit: Option<&Path>) -> Result<ProjectConfig> {
-    let path = if let Some(p) = explicit {
-        Some(p.to_path_buf())
-    } else {
-        let local = PathBuf::from(".kakusu.toml");
-        local.is_file().then_some(local)
-    };
-
-    let Some(path) = path else {
+    let path = explicit.unwrap_or_else(|| Path::new(".kakusu.toml"));
+    if explicit.is_none() && !path.try_exists()? && !path.is_symlink() {
         return Ok(ProjectConfig::default());
-    };
-
-    let raw = fs::read_to_string(&path)
+    }
+    if !fs::metadata(path)
+        .with_context(|| format!("reading config file {}", path.display()))?
+        .is_file()
+    {
+        bail!("not a regular config file: {}", path.display());
+    }
+    let raw = fs::read_to_string(path)
         .with_context(|| format!("reading config file {}", path.display()))?;
     // A TOML parser error can quote secrets from the offending line.
     toml::from_str(&raw).map_err(|err: toml::de::Error| {
@@ -438,11 +439,11 @@ fn write_clipboard_image(rgb: &RgbImage, original: &RgbImage) -> Result<()> {
     Ok(())
 }
 
-fn collect_image_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+fn collect_image_files(inputs: &[PathBuf], exclude: Option<&Path>) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for path in inputs {
         if path.is_dir() {
-            collect_dir_recursive(path, &mut files)?;
+            collect_dir_recursive(path, &mut files, &mut HashSet::new(), exclude)?;
         } else if path.is_file() {
             files.push(path.clone());
         } else {
@@ -454,18 +455,41 @@ fn collect_image_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn collect_dir_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+fn collect_dir_recursive(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    ancestors: &mut HashSet<PathBuf>,
+    exclude: Option<&Path>,
+) -> Result<()> {
+    let real = dir
+        .canonicalize()
+        .with_context(|| format!("resolving {}", dir.display()))?;
+    if Some(real.as_path()) == exclude || !ancestors.insert(real.clone()) {
+        return Ok(());
+    }
     for entry in
         fs::read_dir(dir).with_context(|| format!("reading directory {}", dir.display()))?
     {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
-            collect_dir_recursive(&path, out)?;
+        let kind = entry.file_type()?;
+        let kind = if kind.is_symlink() {
+            fs::metadata(&path)
+                .with_context(|| format!("resolving {}", path.display()))?
+                .file_type()
+        } else {
+            kind
+        };
+        if kind.is_dir() {
+            collect_dir_recursive(&path, out, ancestors, exclude)?;
         } else if is_supported_image(&path) {
+            if !kind.is_file() {
+                bail!("not a regular image file: {}", path.display());
+            }
             out.push(path);
         }
     }
+    ancestors.remove(&real);
     Ok(())
 }
 
@@ -481,7 +505,7 @@ fn is_supported_image(path: &Path) -> bool {
 }
 
 fn run_check(args: &CheckArgs) -> Result<ExitCode> {
-    let files = collect_image_files(&args.paths)?;
+    let files = collect_image_files(&args.paths, None)?;
     let (config, custom_rules) = build_pipeline_settings(&args.common, None)?;
 
     let started = Instant::now();
@@ -519,10 +543,12 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
                 }
             }
         }
-        results.push(CheckFileReport {
-            path: path.display().to_string(),
-            detections,
-        });
+        if args.json {
+            results.push(CheckFileReport {
+                path: path.display().to_string(),
+                detections,
+            });
+        }
     }
 
     let elapsed_ms = started.elapsed().as_millis();
@@ -578,7 +604,7 @@ fn run_redact(cli: &Cli) -> Result<ExitCode> {
         bail!("specify either `-o <out.png>` (or `-o -` for stdout) or `--json`");
     }
 
-    let image = load_image(input)?;
+    let mut image = load_image(input)?;
     let (width, height) = image.dimensions();
     let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
 
@@ -601,15 +627,16 @@ fn run_redact(cli: &Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let output = pipeline.run(&image, &config)?;
-    let png_bytes = encode_clean_png(&output.redacted)?;
+    let (_, detections) = pipeline.detect(&image, &config)?;
+    redact_in_place(&mut image, &detections, config.style);
+    let png_bytes = encode_clean_png(&image)?;
     let out_path = cli.output.as_deref().expect("checked above");
     write_output_png(out_path, &png_bytes)?;
 
     if out_path != Path::new("-") {
         eprintln!(
             "kakusu: redacted {} item(s) in {} ms -> {}",
-            output.detections.len(),
+            detections.len(),
             started.elapsed().as_millis(),
             out_path.display()
         );
@@ -678,7 +705,38 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
         bail!("cannot write batch directory redaction to stdout (`-o -`)");
     }
 
-    let files = collect_image_files(&[input_dir.to_path_buf()])?;
+    // A repeated run into a nested directory must not ingest previous outputs.
+    let output_root = if out_dir.try_exists()? {
+        let root = out_dir.canonicalize()?;
+        (root != input_dir.canonicalize()?).then_some(root)
+    } else {
+        None
+    };
+    let files = collect_image_files(&[input_dir.to_path_buf()], output_root.as_deref())?;
+    let mut targets = HashSet::new();
+    let mut jobs = Vec::with_capacity(files.len());
+    for path in &files {
+        let relative = path.strip_prefix(input_dir)?.with_extension("png");
+        // Default Windows and macOS volumes fold filename case.
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let key = relative.to_string_lossy().to_lowercase();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let key = relative.clone();
+        if !targets.insert(key) {
+            bail!("multiple inputs map to {}", relative.display());
+        }
+        let dest = out_dir.join(&relative);
+        if relative
+            .ancestors()
+            .any(|part| !part.as_os_str().is_empty() && out_dir.join(part).is_symlink())
+        {
+            bail!(
+                "batch output would follow a symbolic link: {}",
+                dest.display()
+            );
+        }
+        jobs.push((path, dest));
+    }
     let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
 
     let started = Instant::now();
@@ -687,16 +745,13 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
     let pipeline = Pipeline::new(backend, detectors);
 
     let mut total_redacted = 0usize;
-    for path in &files {
-        let rel = path.strip_prefix(input_dir).unwrap_or(path);
-        let mut dest = out_dir.join(rel);
-        dest.set_extension("png");
-
-        let image = load_image(path)?;
-        let output = pipeline.run(&image, &config)?;
-        let png_bytes = encode_clean_png(&output.redacted)?;
+    for (path, dest) in jobs {
+        let mut image = load_image(path)?;
+        let (_, detections) = pipeline.detect(&image, &config)?;
+        redact_in_place(&mut image, &detections, config.style);
+        let png_bytes = encode_clean_png(&image)?;
         write_output_png(&dest, &png_bytes)?;
-        total_redacted += output.detections.len();
+        total_redacted += detections.len();
     }
 
     eprintln!(
@@ -728,7 +783,16 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("kakusu error: {err:#}");
+            // The regex error chain includes the full configured pattern.
+            match err.downcast_ref::<CustomRuleError>() {
+                Some(CustomRuleError::InvalidRegex { .. }) => {
+                    eprintln!("kakusu error: invalid regex in custom rule");
+                }
+                Some(CustomRuleError::MissingGroup { group, .. }) => {
+                    eprintln!("kakusu error: missing capture group {group} in custom rule");
+                }
+                None => eprintln!("kakusu error: {err:#}"),
+            }
             ExitCode::from(2)
         }
     }

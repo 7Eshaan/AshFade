@@ -380,6 +380,8 @@ impl KakusuWorkspace {
     }
 
     fn persist_config(&self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        crate::live::check_scan_preferences(&self.config, cx);
         self.config.save();
         self.sync_config(cx);
     }
@@ -532,16 +534,11 @@ impl KakusuWorkspace {
             return;
         }
 
-        let png_bytes =
-            match render_redacted_output(&session.original, &session.detections, self.config.style)
-            {
-                Ok((_rgb, bytes)) => bytes,
-                Err(err) => {
-                    self.show_toast(format!("PNG encode failed: {err}"), true, window, cx);
-                    return;
-                }
-            };
-
+        // Snapshot the approved edits before opening the dialog. A cancelled
+        // save should never pay for rendering or encoding a full-size frame.
+        let original = Arc::clone(&session.original);
+        let detections = session.detections.clone();
+        let style = self.config.style;
         let dir = AppConfig::default_dialog_dir();
         let rx = cx.prompt_for_new_path(&dir, Some("kakusu-redacted.png"));
 
@@ -552,7 +549,15 @@ impl KakusuWorkspace {
             if path.extension().is_none() {
                 path.set_extension("png");
             }
-            let write_res = fs::write(&path, &png_bytes);
+            let target = path.clone();
+            let write_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let (_, bytes) = render_redacted_output(&original, &detections, style)?;
+                    fs::write(target, bytes)?;
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await;
             let _ = this.update_in(cx, |view, window, cx| match write_res {
                 Ok(()) => {
                     let name = path
@@ -1279,7 +1284,7 @@ impl KakusuWorkspace {
 
     fn handle_adjust_padding(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
         let current = i32::try_from(self.config.padding_px).unwrap_or(4);
-        let next = (current + delta).clamp(0, 16) as u32;
+        let next = current.saturating_add(delta).clamp(0, 16) as u32;
         if next == self.config.padding_px {
             return;
         }

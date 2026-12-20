@@ -7,6 +7,7 @@
 
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -64,9 +65,18 @@ fn models_dir() -> Result<PathBuf> {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
-    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let digest = Sha256::digest(&bytes);
-    Ok(hex::encode(digest))
+    let mut file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut buffer = [0; 16384];
+    let mut digest = Sha256::new();
+    loop {
+        let n = file
+            .read(&mut buffer)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if n == 0 {
+            return Ok(hex::encode(digest.finalize()));
+        }
+        digest.update(&buffer[..n]);
+    }
 }
 
 fn fetch_models() -> Result<()> {
@@ -87,37 +97,47 @@ fn fetch_models() -> Result<()> {
             );
         }
 
-        let tmp = dir.join(format!("{}.part", spec.filename));
+        // Concurrent setup jobs must not mutate another job's verified file.
+        let tmp = dir.join(format!("{}.{}.part", spec.filename, std::process::id()));
+        let output =
+            fs::File::create_new(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
         println!("downloading {} ...", spec.filename);
-        let status = Command::new("curl")
-            .args(["--fail", "--location", "--silent", "--show-error", "-o"])
-            .arg(&tmp)
-            .arg(spec.url)
-            .status()
-            .context("failed to execute `curl` to download OCR models")?;
-
-        if !status.success() {
+        let result = (|| -> Result<()> {
+            let status = Command::new("curl")
+                .args([
+                    "--disable",
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                ])
+                .arg(spec.url)
+                .stdout(output)
+                .status()
+                .context("failed to execute `curl` to download OCR models")?;
+            if !status.success() {
+                bail!(
+                    "curl exited with status {status} while fetching {}",
+                    spec.url
+                );
+            }
+            let actual = sha256_file(&tmp)?;
+            if actual != spec.sha256 {
+                bail!(
+                    "SHA-256 verification FAILED for {}!\n  expected: {}\n  actual:   {}",
+                    spec.filename,
+                    spec.sha256,
+                    actual
+                );
+            }
+            fs::rename(&tmp, &dest)
+                .with_context(|| format!("moving {} to {}", tmp.display(), dest.display()))
+        })();
+        if result.is_err() {
             let _ = fs::remove_file(&tmp);
-            bail!(
-                "curl exited with status {status} while fetching {}",
-                spec.url
-            );
         }
-
-        let actual = sha256_file(&tmp)?;
-        if actual != spec.sha256 {
-            let _ = fs::remove_file(&tmp);
-            bail!(
-                "SHA-256 verification FAILED for {}!\n  expected: {}\n  actual:   {}",
-                spec.filename,
-                spec.sha256,
-                actual
-            );
-        }
-
-        fs::rename(&tmp, &dest)
-            .with_context(|| format!("moving {} to {}", tmp.display(), dest.display()))?;
-        println!("verified: {} ({})", spec.filename, &actual[..12]);
+        result?;
+        println!("verified: {} ({})", spec.filename, &spec.sha256[..12]);
     }
 
     Ok(())

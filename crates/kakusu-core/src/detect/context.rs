@@ -17,7 +17,7 @@ const SENSITIVE_KEY_WORDS: &str = r"(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API[_ ]
 /// - group 2: value including paired quotes, so escaped punctuation is kept intact
 static KV_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     let pattern = format!(
-        r#"(?im)(?:^|[\s{{,])(?:export[ \t]+)?["']?([A-Za-z_][A-Za-z0-9_.-]*{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*|{SENSITIVE_KEY_WORDS})["']?[ \t]*(?:=|:)[ \t]*("(?:\\[^\r\n]|[^"\\\r\n]){{4,}}"|'(?:\\[^\r\n]|[^'\\\r\n]){{4,}}'|["']?[^\s"',}}\]]{{4,}})"#
+        r#"(?im)(?:^|[\s{{,])(?:export[ \t]+)?["']?((?:[A-Za-z_][A-Za-z0-9_.-]*)?{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*)["']?[ \t]*(?:=|:)[ \t]*("(?:\\[^\r\n]|[^"\\\r\n]){{4,}}"|'(?:\\[^\r\n]|[^'\\\r\n]){{4,}}'|["']?[^\s"',}}\]]{{4,}})"#
     );
     Regex::new(&pattern).expect("valid context key-value regex")
 });
@@ -26,7 +26,7 @@ static KV_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 /// (accepts any RFC 3986 scheme so minor OCR typos like `p0stgres://` still match).
 /// Captures group 1: `user:pass` (credentials only).
 static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b[a-z][a-z0-9+.-]{2,15}://([^/\s:@]+:[^/\s@]+)@[^\s/]+")
+    Regex::new(r"(?i)\b[a-z][a-z0-9+.-]{2,15}://([^/\s:@]*:[^/\s@]+)@[^\s/]+")
         .expect("valid URL credentials regex")
 });
 
@@ -41,10 +41,10 @@ static URL_QUERY_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Matches CLI secret flags in terminal screenshots (`--token <val>`, `--password=<val>`,
-/// `curl -u user:pass`). Captures group 1: flag name, group 2: value only.
+/// `curl -u user:pass`). Groups 2–4 capture double-quoted, single-quoted or bare values.
 static CLI_FLAG_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?im)(?:^|[ \t])(--(?:api-key|token|password|passwd|pass|secret|auth-token|access-token|client-secret|private-key|bearer)|-u|--user)(?:=|[ \t]+)["']?([^\s"'`]{6,})["']?"#,
+        r#"(?im)(?:^|[ \t])(--(?:api-key|token|password|passwd|pass|secret|auth-token|access-token|client-secret|private-key|bearer)|-u|--user)(?:=|[ \t]+)(?:"((?:\\[^\r\n]|[^"\\\r\n]){6,})"|'((?:\\[^\r\n]|[^'\\\r\n]){6,})'|["']?([^\s"'`]{6,}))"#,
     )
     .expect("valid CLI flag secret regex")
 });
@@ -129,7 +129,7 @@ fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
             span: start..end + continuation,
             kind: SecretKind::EnvSecret,
             confidence: Confidence::Medium,
-            reason: format!("Secret value for key `{}`", key.as_str()),
+            reason: "Secret configuration value".into(),
         });
     }
 }
@@ -188,7 +188,9 @@ impl Detector for ContextDetector {
 
         for caps in CLI_FLAG_SECRET_REGEX.captures_iter(text) {
             let Some(flag) = caps.get(1) else { continue };
-            let Some(val) = caps.get(2) else { continue };
+            let Some(val) = (2..=4).find_map(|i| caps.get(i)) else {
+                continue;
+            };
             let val_str = val.as_str();
             if val_str.starts_with('-') || val_str.starts_with('$') || is_placeholder_value(val_str)
             {
@@ -216,6 +218,24 @@ impl Detector for ContextDetector {
 mod tests {
     use super::ContextDetector;
     use crate::detect::{Detector, Preset};
+
+    #[test]
+    fn captures_complete_flags_prefix_keys_and_password_only_urls() {
+        for (line, expected) in [
+            (
+                r#"curl --password "fake pass \"end" --verbose"#,
+                r#"fake pass \"end"#,
+            ),
+            ("tool --token='fake one two'", "fake one two"),
+            ("SECRET_SUFFIX=demoValue", "demoValue"),
+            ("redis://:fakePassword@localhost", ":fakePassword"),
+        ] {
+            let found = ContextDetector.detect(line, Preset::Balanced);
+            assert_eq!(found.len(), 1, "{line}");
+            assert_eq!(&line[found[0].span.clone()], expected);
+            assert!(!found[0].reason.contains("SECRET_SUFFIX"));
+        }
+    }
 
     #[test]
     fn redacts_only_value_in_env_json_and_yaml() {

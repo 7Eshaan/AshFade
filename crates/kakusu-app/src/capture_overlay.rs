@@ -22,7 +22,7 @@ use crate::{KakusuRuntime, close_other_capture_overlays, open_or_focus_window};
 /// Full-display interactive region-selection overlay view.
 pub(crate) struct CaptureOverlayView {
     focus_handle: FocusHandle,
-    captured: Arc<RgbImage>,
+    captured: RgbImage,
     render_image: Option<Arc<RenderImage>>,
     cursor: Option<Point<Pixels>>,
     drag_start: Option<Point<Pixels>>,
@@ -40,7 +40,7 @@ impl CaptureOverlayView {
         let render_image = rgb_to_render_image(&captured);
         Self {
             focus_handle,
-            captured: Arc::new(captured),
+            captured,
             render_image: Some(render_image),
             cursor: None,
             drag_start: None,
@@ -89,7 +89,7 @@ impl CaptureOverlayView {
     }
 
     fn commit_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let full = (*self.captured).clone();
+        let full = std::mem::take(&mut self.captured);
         self.commit_image(full, window, cx);
     }
 
@@ -134,7 +134,7 @@ impl CaptureOverlayView {
             f32::from(event.position.y),
         ) {
             let cropped = image::imageops::crop_imm(
-                &*self.captured,
+                &self.captured,
                 crop_box.x,
                 crop_box.y,
                 crop_box.width,

@@ -79,6 +79,12 @@ static CI_PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::builder()
         .ascii_case_insensitive(true)
         .build([
+            "sklive",
+            "rklive",
+            "skiive",
+            "rkiive",
+            "sktest",
+            "rktest",
             "bearer",
             "authorization",
             "api-key",
@@ -525,6 +531,16 @@ impl Detector for KnownFormatDetector {
 mod tests {
     use super::KnownFormatDetector;
     use crate::detect::{Detector, Preset, SecretKind};
+
+    #[test]
+    fn missing_stripe_separators_do_not_bypass_the_prefilter() {
+        for prefix in ["sklive", "rkIive", "sktest", "rktest"] {
+            let text = format!("{prefix}FakeStripeKey000000");
+            let found = KnownFormatDetector.detect(&text, Preset::Minimal);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].span, 0..text.len());
+        }
+    }
 
     #[test]
     fn detects_documented_fake_cloud_and_saas_secrets() {

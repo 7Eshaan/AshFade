@@ -69,6 +69,7 @@ pub(crate) struct KakusuRuntime {
     pub(crate) config: AppConfig,
     pub(crate) pending_open_files: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) active_window: Option<WindowHandle<KakusuWorkspace>>,
+    capture_launch: CaptureLaunch,
     pub(crate) capture_overlays: Vec<WindowHandle<CaptureOverlayView>>,
     pub(crate) watch: clipboard::Watch,
     pub(crate) headless_scanning: bool,
@@ -86,7 +87,7 @@ fn main() {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         paste = args.paste,
-        file = ?args.file,
+        has_file = args.file.is_some(),
         "starting Kakusu desktop app"
     );
 
@@ -138,6 +139,7 @@ fn main() {
             config: initial_config,
             pending_open_files,
             active_window: None,
+            capture_launch: CaptureLaunch::default(),
             capture_overlays: Vec::new(),
             watch: clipboard::Watch::default(),
             headless_scanning: false,
@@ -247,10 +249,35 @@ fn register_menus_and_keybindings(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
+// Cover the compositor delay and asynchronous window creation. A late
+// overlay must never survive Escape or a selection on another display.
+#[derive(Default)]
+struct CaptureLaunch {
+    generation: u64,
+    pending: usize,
+}
+
+impl CaptureLaunch {
+    fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = 0;
+    }
+
+    fn finished(&mut self, generation: u64) -> bool {
+        if generation != self.generation || self.pending == 0 {
+            return false;
+        }
+        self.pending -= 1;
+        true
+    }
+}
+
 /// Closes and frees GPU textures for every open capture overlay except `caller_id`
 /// (which cleans up and closes itself directly to avoid re-entrant entity borrows).
 pub(crate) fn close_other_capture_overlays(caller_id: WindowId, cx: &mut App) {
-    let others = std::mem::take(&mut cx.global_mut::<KakusuRuntime>().capture_overlays);
+    let runtime = cx.global_mut::<KakusuRuntime>();
+    runtime.capture_launch.cancel();
+    let others = std::mem::take(&mut runtime.capture_overlays);
     for handle in others {
         if handle.window_id() != caller_id {
             let _ = handle.update(cx, |view, window, cx| {
@@ -263,6 +290,9 @@ pub(crate) fn close_other_capture_overlays(caller_id: WindowId, cx: &mut App) {
 /// Captures every connected display cleanly (hiding Kakusu first if open) and launches
 /// simultaneous borderless crosshair region-selection overlays (`⌘⇧6` / `Ctrl+Shift+6`).
 pub(crate) fn start_interactive_capture(cx: &mut App) {
+    if cx.global::<KakusuRuntime>().capture_launch.pending != 0 {
+        return;
+    }
     if !cx.global::<KakusuRuntime>().capture_overlays.is_empty() {
         if let Some(first) = cx
             .global::<KakusuRuntime>()
@@ -281,6 +311,7 @@ pub(crate) fn start_interactive_capture(cx: &mut App) {
         cx.global_mut::<KakusuRuntime>().capture_overlays.clear();
     }
 
+    cx.global_mut::<KakusuRuntime>().capture_launch.pending = 1;
     let had_window = cx.global::<KakusuRuntime>().active_window.is_some();
     if had_window {
         #[cfg(target_os = "windows")]
@@ -307,6 +338,7 @@ pub(crate) fn start_interactive_capture(cx: &mut App) {
         cx.update(|cx| match captured {
             Ok(monitors) => open_capture_overlays(monitors, had_window, cx),
             Err(err) => {
+                cx.global_mut::<KakusuRuntime>().capture_launch.cancel();
                 tracing::error!(?err, "screen capture failed");
                 open_or_focus_window(LaunchAction::ShowError(err.to_string()), cx);
             }
@@ -316,7 +348,7 @@ pub(crate) fn start_interactive_capture(cx: &mut App) {
 }
 
 fn open_capture_overlays(
-    monitors: Vec<capture::CapturedMonitor>,
+    mut monitors: Vec<capture::CapturedMonitor>,
     restore_on_cancel: bool,
     cx: &mut App,
 ) {
@@ -342,7 +374,11 @@ fn open_capture_overlays(
             );
             if let Some(idx) = capture::match_monitor_index(&monitors, &used, rect, is_primary) {
                 used[idx] = true;
-                targets.push((Some(display.id()), bounds, monitors[idx].image.clone()));
+                targets.push((
+                    Some(display.id()),
+                    bounds,
+                    std::mem::take(&mut monitors[idx].image),
+                ));
             }
         }
         // Fallback if GPUI reported displays that didn't match: open primary capture.
@@ -358,6 +394,9 @@ fn open_capture_overlays(
         }
     }
 
+    let launch = &mut cx.global_mut::<KakusuRuntime>().capture_launch;
+    launch.pending = targets.len();
+    let generation = launch.generation;
     for (display_id, bounds, image) in targets {
         let open_task = cx.open_window(
             WindowOptions {
@@ -382,14 +421,30 @@ fn open_capture_overlays(
         );
 
         cx.spawn(async move |cx| {
-            if let Ok(handle) = open_task.await {
-                cx.update(|cx| {
-                    cx.global_mut::<KakusuRuntime>()
-                        .capture_overlays
-                        .push(handle);
+            let result = open_task.await;
+            cx.update(|cx| {
+                let runtime = cx.global_mut::<KakusuRuntime>();
+                if !runtime.capture_launch.finished(generation) {
+                    if let Ok(handle) = result {
+                        let _ = handle.update(cx, |view, window, cx| {
+                            view.drop_texture_and_close(window, cx);
+                        });
+                    }
+                    return;
+                }
+                if let Ok(handle) = result {
+                    runtime.capture_overlays.push(handle);
                     cx.activate(true);
-                });
-            }
+                } else if runtime.capture_launch.pending == 0 && runtime.capture_overlays.is_empty()
+                {
+                    open_or_focus_window(
+                        LaunchAction::ShowError("Could not open capture overlay".into()),
+                        cx,
+                    );
+                } else {
+                    tracing::warn!("Could not open a display capture overlay");
+                }
+            });
         })
         .detach();
     }
@@ -604,6 +659,9 @@ fn spawn_idle_model_reaper(cx: &App) {
 fn parse_file_url(raw: &str) -> Option<PathBuf> {
     if let Some(rest) = raw.strip_prefix("file://") {
         let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+        if !stripped.starts_with('/') {
+            return None;
+        }
         let bytes = stripped.as_bytes();
         let mut decoded = Vec::with_capacity(bytes.len());
         let mut i = 0;
@@ -619,7 +677,11 @@ fn parse_file_url(raw: &str) -> Option<PathBuf> {
             decoded.push(bytes[i]);
             i += 1;
         }
-        String::from_utf8(decoded).ok().map(PathBuf::from)
+        let path = String::from_utf8(decoded).ok()?;
+        if path.starts_with("//") || path.contains(['\0', '\\']) {
+            return None;
+        }
+        Some(PathBuf::from(path))
     } else if !raw.contains("://") && !raw.is_empty() {
         Some(PathBuf::from(raw))
     } else {
@@ -685,7 +747,10 @@ fn run_headless_auto_clean(
             cx.global_mut::<KakusuRuntime>().headless_scanning = false;
             if let Ok(Some((rgb, clean_rgb, clean_png))) = outcome {
                 play_success = clipboard::publish(cx, &clean_rgb, clean_png, Some((job, &rgb)))
-                    .unwrap_or(false);
+                    .unwrap_or_else(|_| {
+                        tracing::warn!("Auto-Watch clipboard write failed");
+                        false
+                    });
             } else if outcome.is_err() {
                 tracing::warn!("Auto-Watch scan failed, clipboard left unchanged");
             }
@@ -727,6 +792,21 @@ mod tests {
     use super::parse_file_url;
 
     #[test]
+    fn late_overlay_cannot_join_a_new_capture() {
+        let mut launch = super::CaptureLaunch {
+            generation: 1,
+            pending: 2,
+        };
+        assert!(launch.finished(1));
+        launch.cancel();
+        launch.pending = 1;
+        assert!(!launch.finished(1));
+        assert_eq!(launch.pending, 1);
+        assert!(launch.finished(2));
+        assert_eq!(launch.pending, 0);
+    }
+
+    #[test]
     fn parse_file_url_decodes_macos_finder_paths() {
         assert_eq!(
             parse_file_url("file:///Users/demo/Desktop/Screen%20Shot%201.png"),
@@ -736,6 +816,14 @@ mod tests {
             parse_file_url("file://localhost/tmp/test.webp"),
             Some(PathBuf::from("/tmp/test.webp"))
         );
-        assert_eq!(parse_file_url("https://example.com/img.png"), None);
+        for remote in [
+            "https://example.com/img.png",
+            "file://server/shot.png",
+            "file://localhost.invalid/shot.png",
+            "file:///%2fserver/share",
+            "file:///a%00.png",
+        ] {
+            assert_eq!(parse_file_url(remote), None);
+        }
     }
 }

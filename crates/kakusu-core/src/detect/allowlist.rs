@@ -1,5 +1,6 @@
 //! Allowlist rules for values that should never be redacted (e.g., `localhost`, `127.0.0.1`, `example.com`).
 
+use super::SecretKind;
 use serde::{Deserialize, Serialize};
 
 /// Exact and domain-suffix allowlist applied after detection.
@@ -50,6 +51,10 @@ impl Allowlist {
 
     /// Returns `true` if `matched_text` is covered by this allowlist.
     pub fn is_allowed(&self, matched_text: &str) -> bool {
+        self.allows_match(matched_text, SecretKind::Email)
+    }
+
+    pub(crate) fn allows_match(&self, matched_text: &str, kind: SecretKind) -> bool {
         let trimmed = matched_text.trim();
         if self
             .exact
@@ -59,16 +64,26 @@ impl Allowlist {
             return true;
         }
 
+        // A credential can itself end in an allowed domain.
+        if !matches!(
+            kind,
+            SecretKind::Email | SecretKind::HostPath | SecretKind::NetworkAddress
+        ) {
+            return false;
+        }
+
         // Check domain suffix on emails (`user@domain`) or bare hosts.
         let candidate_host = trimmed
             .rsplit_once('@')
             .map_or(trimmed, |(_, host)| host)
             .trim_end_matches('.');
-        let lower_host = candidate_host.to_ascii_lowercase();
-
         self.domains.iter().any(|domain| {
-            let d = domain.to_ascii_lowercase();
-            lower_host == d || lower_host.ends_with(&format!(".{d}"))
+            let Some(start) = candidate_host.len().checked_sub(domain.len()) else {
+                return false;
+            };
+            !domain.is_empty()
+                && (start == 0 || candidate_host.as_bytes()[start - 1] == b'.')
+                && candidate_host.as_bytes()[start..].eq_ignore_ascii_case(domain.as_bytes())
         })
     }
 }
@@ -82,6 +97,9 @@ mod tests {
         let al = Allowlist::default();
         assert!(al.is_allowed("127.0.0.1"));
         assert!(al.is_allowed("LOCALHOST"));
+        assert!(al.is_allowed("dev@Sub.EXAMPLE.com."));
+        assert!(!al.is_allowed("dev@notexample.com"));
+        assert!(!al.allows_match("fakePass@example.com", super::SecretKind::EnvSecret));
         assert!(al.is_allowed("alice@example.com"));
         assert!(al.is_allowed("bob@sub.example.org"));
         assert!(!al.is_allowed("alice@realcompany.io"));

@@ -231,6 +231,10 @@ pub(crate) fn publish(
 
 /// Loads an image file from disk (PNG/JPEG/WebP) into RGB8.
 pub(crate) fn load_image_file(path: &Path) -> Result<RgbImage> {
+    // Clipboard file lists can contain pipes or devices. Never open one on the UI thread.
+    if !path.is_file() {
+        return Err(anyhow!("not a regular file: {}", path.display()));
+    }
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let decoded =
         image::load_from_memory(&bytes).with_context(|| format!("decoding {}", path.display()))?;

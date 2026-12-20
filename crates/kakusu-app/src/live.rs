@@ -183,6 +183,24 @@ fn stop(reason: &'static str, cx: &mut App) {
     cx.refresh_windows();
 }
 
+fn scan_changed(a: &crate::config::AppConfig, b: &crate::config::AppConfig) -> bool {
+    a.ocr_engine != b.ocr_engine
+        || a.regions != b.regions
+        || a.custom_rules != b.custom_rules
+        || a.padding_px.max(8) != b.padding_px.max(8)
+        || a.detect_barcodes != b.detect_barcodes
+}
+
+// A running session owns compiled rules and cached OCR. Never continue
+// publishing with stale settings or silently refresh app inclusion.
+pub(crate) fn check_scan_preferences(next: &crate::config::AppConfig, cx: &mut App) {
+    if (active(cx) || cx.global::<Live>().restart)
+        && scan_changed(&cx.global::<KakusuRuntime>().config, next)
+    {
+        stop("Scan settings changed · restart Shield", cx);
+    }
+}
+
 fn strict_session(
     config: crate::config::AppConfig,
     engine: crate::worker::OcrEngineHandle,
@@ -494,6 +512,21 @@ impl Render for Preview {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
+
+    #[test]
+    fn only_effective_strict_scan_changes_invalidate_the_session() {
+        let old = AppConfig::default();
+        let mut next = old.clone();
+        next.padding_px = 8;
+        next.detect_qr_codes = false;
+        next.auto_copy = true;
+        assert!(!super::scan_changed(&old, &next));
+        next.padding_px = 9;
+        assert!(super::scan_changed(&old, &next));
+        next.padding_px = 4;
+        next.detect_barcodes = true;
+        assert!(super::scan_changed(&old, &next));
+    }
 
     #[test]
     fn trigger_fires_only_once_per_launch() {

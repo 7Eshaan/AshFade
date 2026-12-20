@@ -305,10 +305,11 @@ impl Session {
         if let Output::Failed(reason) = state.output {
             return Some(Output::Failed(reason));
         }
-        if self
-            .worker
-            .as_ref()
-            .is_none_or(thread::JoinHandle::is_finished)
+        if self.shared.stop.load(Ordering::Acquire)
+            || self
+                .worker
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
             || state.progress.elapsed() > Duration::from_secs(8)
         {
             self.shared.stop.store(true, Ordering::Release);
@@ -589,6 +590,9 @@ mod tests {
         };
         assert!(matches!(session.output(), Output::Failed(_)));
         assert!(shared.stop.load(Ordering::Acquire));
+        // A late heartbeat cannot revive the mailbox after a stall.
+        shared.lock().progress = Instant::now();
+        assert!(matches!(session.output(), Output::Failed(_)));
         session.shutdown();
     }
 

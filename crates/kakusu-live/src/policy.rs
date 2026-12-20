@@ -156,7 +156,11 @@ impl Rules {
 
 /// Check the completion marker on new preferences, while accepting older files.
 pub fn complete(raw: &str) -> bool {
-    !raw.trim().is_empty()
+    let raw = raw.trim_start_matches('\u{feff}').trim();
+    !raw.is_empty()
         && (!raw.starts_with("# Kakusu preferences")
-            || raw.trim_end().ends_with("# End Kakusu preferences"))
+            || raw
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.trim() == "# End Kakusu preferences"))
 }

@@ -80,7 +80,8 @@ impl Analysis {
         // get a halo for recognition, never a split line at a cache boundary.
         if runs.len() > 3
             || runs.iter().any(|r| {
-                self.masks.iter().any(|&b| intersects(b, r))
+                (r.start <= BAND && r.end.saturating_add(BAND) >= height)
+                    || self.masks.iter().any(|&b| intersects(b, r))
                     || self.document.lines.iter().any(|l| {
                         intersects(l.bbox, r) && (l.bbox.y < r.start || l.bbox.bottom() > r.end)
                     })
@@ -92,9 +93,6 @@ impl Analysis {
         for rows in runs {
             let top = rows.start.saturating_sub(BAND);
             let end = (rows.end + BAND).min(height);
-            if top == 0 && end == height {
-                return read(frame);
-            }
             let crop =
                 image::imageops::crop_imm(frame, 0, top, frame.width(), end - top).to_image();
             let mut fresh = read(&crop)?;

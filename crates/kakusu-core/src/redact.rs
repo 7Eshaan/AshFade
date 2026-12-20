@@ -243,10 +243,10 @@ fn apply_irreversible_blur(palette: BorderPalette, dst: &mut RgbImage, rect: BBo
 
     // 2. Apply cosmetic separable box blur (two passes approximate a smooth Gaussian).
     let radius = (rect.height / 4).clamp(2, 8) as usize;
-    let mut scratch = vec![[0.0f32; 3]; w * h];
+    let mut rows = vec![[0.0f32; 3]; w * h.min(2 * radius + 1)];
+    let mut sums = vec![[0.0f32; 3]; w];
     for _ in 0..2 {
-        box_blur_horizontal(&buf, &mut scratch, w, h, radius);
-        box_blur_vertical(&scratch, &mut buf, w, h, radius);
+        box_blur(&mut buf, w, h, radius, &mut rows, &mut sums);
     }
 
     // 3. Composite frosted pill with anti-aliased rounded corners against border-only background.
@@ -288,39 +288,56 @@ fn apply_irreversible_blur(palette: BorderPalette, dst: &mut RgbImage, rect: BBo
     }
 }
 
-fn box_blur_horizontal(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, radius: usize) {
+// Keep only the horizontally filtered rows in the vertical window. Each
+// input row is consumed before its output overwrites it, including at edges.
+fn box_blur(
+    buf: &mut [[f32; 3]],
+    w: usize,
+    h: usize,
+    radius: usize,
+    rows: &mut [[f32; 3]],
+    sums: &mut [[f32; 3]],
+) {
+    sums.fill([0.; 3]);
+    let capacity = rows.len();
+    let slot = |y: usize| (y * w) % capacity;
     for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            let x0 = x.saturating_sub(radius);
-            let x1 = (x + radius + 1).min(w);
-            let mut acc = [0.0f32; 3];
-            for xi in x0..x1 {
-                let p = src[row + xi];
-                acc[0] += p[0];
-                acc[1] += p[1];
-                acc[2] += p[2];
+        if y > radius {
+            let start = slot(y - radius - 1);
+            for (sum, old) in sums.iter_mut().zip(&rows[start..]) {
+                for c in 0..3 {
+                    sum[c] -= old[c];
+                }
             }
-            let n = (x1 - x0) as f32;
-            dst[row + x] = [acc[0] / n, acc[1] / n, acc[2] / n];
         }
-    }
-}
-
-fn box_blur_vertical(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, radius: usize) {
-    for y in 0..h {
-        let y0 = y.saturating_sub(radius);
-        let y1 = (y + radius + 1).min(h);
-        let n = (y1 - y0) as f32;
-        for x in 0..w {
-            let mut acc = [0.0f32; 3];
-            for yi in y0..y1 {
-                let p = src[yi * w + x];
-                acc[0] += p[0];
-                acc[1] += p[1];
-                acc[2] += p[2];
+        let bottom = (y + radius + 1).min(h);
+        for incoming in (if y == 0 { 0 } else { y + radius })..bottom {
+            let src = &buf[incoming * w..(incoming + 1) * w];
+            let start = slot(incoming);
+            let row = &mut rows[start..start + w];
+            let mut acc = [0.0f64; 3];
+            for p in src.iter().take(radius) {
+                for c in 0..3 {
+                    acc[c] += f64::from(p[c]);
+                }
             }
-            dst[y * w + x] = [acc[0] / n, acc[1] / n, acc[2] / n];
+            for x in 0..w {
+                let count = (x + radius + 1).min(w) - x.saturating_sub(radius);
+                for c in 0..3 {
+                    if x > radius {
+                        acc[c] -= f64::from(src[x - radius - 1][c]);
+                    }
+                    if x + radius < w {
+                        acc[c] += f64::from(src[x + radius][c]);
+                    }
+                    row[x][c] = (acc[c] / count as f64) as f32;
+                    sums[x][c] += row[x][c];
+                }
+            }
+        }
+        let count = (bottom - y.saturating_sub(radius)) as f32;
+        for (pixel, sum) in buf[y * w..].iter_mut().zip(sums.iter()) {
+            *pixel = sum.map(|v| v / count);
         }
     }
 }
@@ -545,6 +562,46 @@ mod tests {
     use crate::detect::{Confidence, Detection, SecretKind};
     use crate::font::draw_text;
     use crate::ocr::BBox;
+
+    #[test]
+    fn rolling_blur_matches_clipped_reference_windows() {
+        for (w, h, r) in [
+            (1usize, 1usize, 2usize),
+            (2, 18, 8),
+            (17, 3, 2),
+            (32, 41, 7),
+        ] {
+            let src: Vec<_> = (0..w * h)
+                .map(|i| [(i % 251) as f32, 13., (i % 79) as f32])
+                .collect();
+            let mut actual = src.clone();
+            super::box_blur(
+                &mut actual,
+                w,
+                h,
+                r,
+                &mut vec![[0.; 3]; w * h.min(2 * r + 1)],
+                &mut vec![[0.; 3]; w],
+            );
+            for y in 0..h {
+                for x in 0..w {
+                    let mut expected = [0.; 3];
+                    let mut n = 0.;
+                    for j in y.saturating_sub(r)..(y + r + 1).min(h) {
+                        for i in x.saturating_sub(r)..(x + r + 1).min(w) {
+                            for c in 0..3 {
+                                expected[c] += src[j * w + i][c];
+                            }
+                            n += 1.;
+                        }
+                    }
+                    for c in 0..3 {
+                        assert!((expected[c] / n - actual[y * w + x][c]).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
 
     fn render_string_in_box(text: &str, box_rect: BBox) -> RgbImage {
         let mut img = RgbImage::from_pixel(260, 80, Rgb([18, 22, 30]));
