@@ -94,7 +94,10 @@ static CI_PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
             "bearer",
             "authorization",
             "api-key",
-            "accountkey=",
+            "key=", // Also covers AccountKey.
+            "key:",
+            "key ",
+            "key\t",
             "hooks.slack.com/services/",
             "/api/webhooks/",
         ])
@@ -379,6 +382,52 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
         .collect()
 });
 
+// Vision can split the prefix itself or read a clipped identifier as several
+// words. Keep original byte offsets for localization and never join rows.
+static KEY_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?m)^[ \t]*(?i:key)[ \t]*[:=][ \t]*",
+        r"([A-Za-z0-9|][A-Za-z0-9| \t]{8,38}[A-Za-z0-9|])[ \t]*",
+        r"((?:[.…⋯·•․∙。][ \t]*)+)?\r?$",
+    ))
+    .expect("valid key row regex")
+});
+
+fn detect_key_rows(text: &str, matches: &mut Vec<TextMatch>) {
+    let mut rows = KEY_ROW.captures_iter(text).peekable();
+    if rows.peek().is_none() {
+        return;
+    }
+    let covered: std::collections::HashSet<_> = matches.iter().map(|m| m.span.clone()).collect();
+    for caps in rows {
+        let Some(value) = caps.get(1) else { continue };
+        if covered.contains(&value.range()) {
+            continue;
+        }
+        let compact: String = value.as_str().split_ascii_whitespace().collect();
+        if !(10..=20).contains(&compact.len()) {
+            continue;
+        }
+        // Without a truncation mark, require a recognizable cloud key prefix.
+        // With one, tolerate prefix errors only for uppercase identifier shapes.
+        let cloud_prefix = matches!(
+            &compact.as_bytes()[..4],
+            [b'A', b'K' | b'S' | b'B', b'I' | b'1' | b'l' | b'|', b'A'] | b"ACCA"
+        );
+        let clipped_id = caps.get(2).is_some()
+            && compact.bytes().filter(u8::is_ascii_uppercase).count() >= 6
+            && !super::context::is_placeholder_value(&compact);
+        if cloud_prefix || clipped_id {
+            matches.push(TextMatch {
+                span: value.range(),
+                kind: SecretKind::ApiKey,
+                confidence: Confidence::Medium,
+                reason: "Labeled access key fragment".into(),
+            });
+        }
+    }
+}
+
 static DISCORD_BOT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b([MN][A-Za-z0-9]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{25,40})")
         .expect("valid Discord bot token regex")
@@ -551,6 +600,9 @@ impl Detector for KnownFormatDetector {
                 }
             }
         }
+        if has_ci_prefix {
+            detect_key_rows(text, &mut matches);
+        }
         // Discord bot tokens lack a fixed prefix; run only their single regex when `.` is present.
         if maybe_discord {
             for caps in DISCORD_BOT_RE.captures_iter(text) {
@@ -670,6 +722,34 @@ mod tests {
                 found.iter().any(|m| m.kind == expected_kind),
                 "expected {expected_kind:?} for sample `{sample}`, got {found:?}"
             );
+        }
+    }
+
+    #[test]
+    fn labeled_fragments_survive_ocr_gaps_and_damaged_prefixes() {
+        let det = KnownFormatDetector;
+        for (value, marker) in [
+            ("AKIA IOSF ODNN", " . . ."),
+            ("AK IAIO SFODNN", ""),
+            ("AK|AIOSFODNN", "⋯"),
+            ("AX1A1OSF0DNN", "..."),
+            ("AKIAIOSFODN", "…"),
+        ] {
+            let row = format!("Key: {value}{marker}\nOther: normaltext");
+            let found = det.detect(&row, Preset::Minimal);
+            assert_eq!(found.len(), 1, "{row}");
+            assert_eq!(&row[found[0].span.clone()], value);
+        }
+        for row in [
+            "Key: normal text...",
+            "Key: placeholder...",
+            "Key: PLACEHOLDER...",
+            "Key: AK IA...",
+            "Key: \nAKIAIOSFODNN",
+            "Sort key: ABCDEFGHIJK...",
+            "Key: ABCDEFGHIJK",
+        ] {
+            assert_eq!(det.detect(row, Preset::Minimal), Vec::new(), "{row}");
         }
     }
 
