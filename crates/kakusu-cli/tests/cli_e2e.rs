@@ -298,3 +298,35 @@ fn cli_rejects_nonexistent_capture_groups() {
             .contains("missing capture group 2")
     );
 }
+
+#[test]
+fn barcode_opt_in_controls_file_reports_and_check_independently_of_qr() {
+    let input = fixture_path().with_file_name("barcode_fake.png");
+    let profile = std::env::temp_dir().join(format!("kakusu_bars_{}.toml", std::process::id()));
+    fs::write(
+        &profile,
+        "detect_barcodes = true\ndetect_qr_codes = false\n",
+    )
+    .unwrap();
+    let configured = Command::new(kakusu_bin())
+        .arg(&input)
+        .args(["--json", "--config"])
+        .arg(&profile)
+        .output()
+        .unwrap();
+    fs::remove_file(&profile).unwrap();
+    assert!(configured.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&configured.stdout).unwrap();
+    assert_eq!(report["detections"][0]["kind"], "barcode");
+    for on in [false, true] {
+        let mut command = Command::new(kakusu_bin());
+        command.args(["check", "--json", "--no-qr"]);
+        if on {
+            command.arg("--barcodes");
+        }
+        let result = command.arg(&input).output().unwrap();
+        assert_eq!(result.status.code(), Some(i32::from(on)));
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["total_detections"], u32::from(on));
+    }
+}

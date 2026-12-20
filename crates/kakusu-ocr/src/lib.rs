@@ -4,6 +4,7 @@
 //! embedded at compile time (`include_bytes!`) — zero runtime downloads and zero
 //! native C/ONNX runtime libraries.
 
+mod retry;
 mod url;
 
 use image::imageops::FilterType;
@@ -31,6 +32,10 @@ fn recognize_content(
     image: &RgbImage,
     recognize: impl FnOnce(&RgbImage) -> Result<OcrOutput, OcrError>,
 ) -> Result<OcrOutput, OcrError> {
+    let recognize = |frame: &RgbImage| {
+        let enhanced = retry::stretch(frame);
+        recognize(enhanced.as_ref().unwrap_or(frame))
+    };
     let Some(area) = foreground_bounds(image) else {
         return recognize(image);
     };
@@ -251,6 +256,7 @@ impl OcrBackend for OcrsBackend {
         recognize_content(image, |content| {
             let mut result = self.recognize_frame(content)?;
             if self.adaptive_upscale {
+                self.retry_uncertain(content, &mut result);
                 self.retry_url_punctuation(content, &mut result);
             }
             Ok(result)
@@ -489,6 +495,13 @@ fn repair_assignment(word: &mut Word, pixels: &RgbImage, scale: u32) {
         {
             chars[i] = '=';
         }
+        if matches!(chars[i], '"' | '\'') && matches!(chars[i - 1], '=' | ':') {
+            // OCR can assign part of the first value glyph to the opening quote.
+            let next = &mut word.char_boxes[i + 1];
+            let extra = (cell.width / 3).min(next.x.saturating_sub(cell.x));
+            next.x -= extra;
+            next.width += extra;
+        }
         if chars[i] == '=' {
             // OCR sometimes assigns the left stroke of the first value glyph
             // to a wide '=' cell. Give a narrow glyph that margin back.
@@ -679,12 +692,8 @@ fn should_retry_upscaled(output: &OcrOutput) -> bool {
 }
 
 fn is_better_ocr_pass(candidate: &OcrOutput, baseline: &OcrOutput) -> bool {
-    let cand_q = count_uncertain_glyphs(candidate);
-    let base_q = count_uncertain_glyphs(baseline);
-    if cand_q != base_q {
-        return cand_q < base_q;
-    }
     candidate.lines.len() >= baseline.lines.len()
+        && count_uncertain_glyphs(candidate) <= count_uncertain_glyphs(baseline)
 }
 
 fn count_uncertain_glyphs(output: &OcrOutput) -> usize {

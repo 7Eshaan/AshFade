@@ -127,7 +127,7 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `⌘O` / `Ctrl+O` | Open image file |
 | `⌘⇧6` / `Ctrl+Shift+6` | Multi-monitor interactive crosshair region-selection capture (`Enter` for full screen, `Esc` to cancel) |
 | `⌘+` / `⌘-` / `⌘0` | Zoom in / out / fit (`Cmd/Ctrl + Scroll` to zoom, scroll or middle-drag to pan) |
-| `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, Regional PII packs, padding, Allowlist) |
+| `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR and barcode toggles, Regional PII packs, padding, Allowlist) |
 | `Esc` | Close Settings, cancel a drag, or finish review and fit the image. Outside review, clear the image, then press again to hide the window. |
 | `⌘Q` / `Ctrl+Q` | Quit Kakusu |
 
@@ -146,6 +146,10 @@ kakusu-app screenshot.png   # Open and scan a file directly
 ```sh
 # Redact a screenshot (default style: Blur, default preset: Balanced)
 kakusu in.png -o out.png
+
+# Opt into 1D barcode masking independently of QR detection
+kakusu in.png -o out.png --barcodes
+kakusu check --barcodes docs/
 
 # Use native macOS Apple Vision (Neural Engine) from the CLI
 kakusu in.png -o out.png --engine vision
@@ -193,6 +197,7 @@ Drop a `.kakusu.toml` in your repo root (auto-loaded by `kakusu` and `kakusu che
 ```toml
 preset = "balanced"
 style = "blur"
+detect_barcodes = false  # Set to true to scan for 1D barcodes
 regions = ["india", "us", "eu"]
 
 [allowlist]
@@ -217,13 +222,19 @@ On macOS, **Auto** gives Apple Vision 800 ms to become ready and recognize an im
 
 | Category | Examples | Presets |
 |---|---|---|
-| **Known-format API keys & tokens** | AWS (`AKIA`/`ASIA`/`ABIA`/`ACCA`), GitHub (`ghp_`/`gho_`/`ghs_`/`github_pat_`), GitLab (`glpat-`), Slack (`xox[baprs]-` & webhooks), Stripe (`sk_live_`/`rk_live_`/`sk_test_`/`whsec_`), OpenAI (`sk-`/`sk-proj-`), Anthropic (`sk-ant-`), xAI (`xai-`), Groq (`gsk_`), Resend (`re_`), Supabase (`sbp_`/`sb_secret_`), Linear (`lin_api_`), PyPI (`pypi-`), DigitalOcean (`do[por]_v1_`), Google (`AIza`/`GOCSPX-`/`ya29.`), Hugging Face (`hf_`), npm (`npm_`), SendGrid (`SG.`), Twilio (`SK`), Discord bot & webhook tokens, Azure `AccountKey`, JWTs (`eyJ…`), PEM private key blocks, `Authorization: Bearer` & `X-API-Key` headers (value only) | `Minimal`, `Balanced`, `Paranoid` |
+| **Known-format API keys & tokens** | AWS (`AKIA`/`ASIA`/`ABIA`/`ACCA`), GitHub (`ghp_`/`gho_`/`ghs_`/`github_pat_`), GitLab (`glpat-`), Slack (`xox[baprs]-` & webhooks), Stripe (`sk_live_`/`rk_live_`/`sk_test_`/`whsec_`), OpenAI (`sk-`/`sk-proj-`), Anthropic (`sk-ant-`), xAI (`xai-`), Groq (`gsk_`), Resend (`re_`), Supabase (`sbp_`/`sb_secret_`), Linear (`lin_api_`), PyPI (`pypi-`), DigitalOcean (`do[por]_v1_`), Google (`AIza`/`GOCSPX-`/`ya29.`), Hugging Face (`hf_`), npm (`npm_`), SendGrid (`SG.`), Twilio (`SK`), Discord bot & webhook tokens, Azure `AccountKey`, JWTs (`eyJ…`), PEM private key blocks, Authorization and Proxy-Authorization (Bearer, Basic, Token, ApiKey), and `X-API-Key` headers (value only) | `Minimal`, `Balanced`, `Paranoid` |
 | **Context rules (value only)** | `.env`, shell `export`, YAML, JSON keys containing `SECRET`, `TOKEN`, `PASSWORD`, `KEY`, `CREDENTIAL`, `PRIVATE`, `AUTH`, `DATABASE_URL` (keeps key visible, hides value); `scheme://user:pass@host` connection strings; URL query secrets (`?api_key=`, `&token=`, `&X-Amz-Signature=`); CLI secret flags (`--token`, `--password`, `curl -u user:pass`) | `Balanced`, `Paranoid` |
+| **Session and recovery credentials** | Session values in Cookie and Set-Cookie headers, backup and recovery codes under a matching heading | `Balanced`, `Paranoid` |
 | **PII & Host Identity** | Emails, phone numbers, IPv4/IPv6, MAC addresses, **Luhn-validated** credit cards, **mod-97** IBANs, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>` (username only), terminal `user@hostname` prompts, and **consistent username/hostname propagation** across the entire screenshot | `Balanced`, `Paranoid` |
 | **QR Codes** | Standard dark-on-light and inverted dark-mode QR codes (2FA TOTP `otpauth://`, Wi-Fi credentials, payment URIs, embedded auth links) — decoded payloads are never logged or exposed | All |
+| **1D barcodes (opt-in)** | High-contrast horizontal or vertical barcode patterns, including inverted colors. No payload decoding. | All |
 | **Regional packs (opt-in)** | **India** (Aadhaar with **Verhoeff** checksum, PAN, `+91`), **US** (SSA-validated SSN), **EU** (VAT IDs + IBANs) | `Balanced`, `Paranoid` |
 | **Entropy fallback** | High-entropy unknown tokens (Shannon entropy + length + mixed charset heuristics) | `Paranoid` |
 | **Allowlist (never redacted)** | `127.0.0.1`, `0.0.0.0`, `::1`, `localhost`, `example.com/org/net` + custom user tokens/domains | All |
+
+Kakusu checks for wrapped credentials, including known token prefixes split across lines. Both OCR engines adjust very low contrast before recognition. Embedded OCR can retry uncertain words using a small enlarged crop.
+
+Enable **Detect 1D barcodes** in Settings or pass `--barcodes`. This optional pattern detector can miss skewed, noisy or cropped codes and can flag striped graphics. Check printed digits separately and draw a manual box if needed.
 
 ---
 
@@ -266,14 +277,14 @@ Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--r
 
 ### Detection coverage
 
-The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 13 synthetic screenshots, including wrapped headers, truncated keys, dense settings, low contrast, scaling and JPEG compression. A region passes only if enabled boxes cover every labeled pixel. Both engines also left all 19 marked safe areas visible.
+The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 18 synthetic screenshots, including wrapped credentials, session cookies, recovery codes, punctuation, faint text, a 1D barcode and JPEG compression. A region passes only if enabled boxes cover every labeled pixel. Both engines also left all 31 marked safe areas visible.
 
 | OCR engine | Fully covered regions | Unmatched boxes per image | Warm p50 | Warm p95 |
 |---|---:|---:|---:|---:|
-| Pure Rust `ocrs` | 43/43 | 0 | 165.1 ms | 459.3 ms |
-| Apple Vision | 43/43 | 0 | 36.9 ms | 59.6 ms |
+| Pure Rust `ocrs` | 54/54 | 0 | 124.1 ms | 462.3 ms |
+| Apple Vision | 54/54 | 0 | 40.2 ms | 87.0 ms |
 
-One release run per engine used Balanced with 4 px padding. Times include OCR, detection, localization and QR scanning after a blank warm-up. With 13 samples, p95 is the slowest image. First use can be much slower. An unmatched box misses every labeled region. A box can cover extra text and still match, so review the preview before sharing.
+One release run per engine used Balanced with 4 px padding. Times include OCR, detection, localization, QR and optional barcode scanning after a blank warm-up. With 18 samples, p95 is the slowest image. First use can be much slower. An unmatched box misses every labeled region. A box can cover extra text and still match, so review the preview before sharing.
 
 In a separate 4K test with a terminal on a flat background, both engines covered all five sensitive regions and kept the database host visible. When `ocrs` confuses a credential separator with a zero, Kakusu can retry the ambiguous text in a small crop. If the evidence is inconclusive, the full sensitive assignment value stays masked.
 

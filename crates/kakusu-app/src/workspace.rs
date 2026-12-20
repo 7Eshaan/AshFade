@@ -963,9 +963,9 @@ impl KakusuWorkspace {
             return;
         }
 
-        if det.kind == SecretKind::QrCode {
+        if det.kind.is_visual_code() {
             self.show_toast(
-                "QR codes can be toggled by clicking or disabled in Settings",
+                "Click to toggle this code or change detection in Settings",
                 false,
                 window,
                 cx,
@@ -1067,7 +1067,7 @@ impl KakusuWorkspace {
 
     fn rerun_detectors_on_cached_ocr(
         &mut self,
-        refresh_qr: bool,
+        refresh_codes: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1079,14 +1079,18 @@ impl KakusuWorkspace {
             && let Some(ocr) = session.ocr.as_ref()
         {
             let (mut next, matched_texts) =
-                run_detectors_on_ocr(ocr, &session.original, &self.config, refresh_qr);
-            if !refresh_qr && self.config.detect_qr_codes {
+                run_detectors_on_ocr(ocr, &session.original, &self.config, refresh_codes);
+            if !refresh_codes {
                 next.extend(
                     session
                         .detections
                         .iter()
                         .take(session.automatic_len)
-                        .filter(|d| d.kind == SecretKind::QrCode)
+                        .filter(|d| match d.kind {
+                            SecretKind::QrCode => self.config.detect_qr_codes,
+                            SecretKind::Barcode => self.config.detect_barcodes,
+                            _ => false,
+                        })
                         .cloned(),
                 );
             }
@@ -2905,6 +2909,7 @@ impl KakusuWorkspace {
             SecretKind::Phone,
             SecretKind::NetworkAddress,
             SecretKind::QrCode,
+            SecretKind::Barcode,
             SecretKind::HostPath,
             SecretKind::HighEntropy,
             SecretKind::Manual,
@@ -3184,7 +3189,7 @@ impl KakusuWorkspace {
                 } else {
                     "Click to hide · Drag to move or resize"
                 }
-            } else if det.kind == SecretKind::QrCode {
+            } else if det.kind.is_visual_code() {
                 if det.enabled {
                     "Click to keep visible"
                 } else {
@@ -4117,6 +4122,19 @@ impl KakusuWorkspace {
                 self.config.detect_qr_codes,
                 pal,
                 Self::handle_toggle_detect_qr,
+                cx,
+            ))
+            .child(Self::render_settings_toggle_row(
+                "set-barcodes",
+                "Detect 1D barcodes",
+                "Hide straight barcode patterns without decoding them",
+                self.config.detect_barcodes,
+                pal,
+                |this, window, cx| {
+                    this.config.detect_barcodes = !this.config.detect_barcodes;
+                    this.persist_config(cx);
+                    this.rerun_detectors_on_cached_ocr(true, window, cx);
+                },
                 cx,
             ))
             .child(Self::render_settings_toggle_row(

@@ -107,6 +107,9 @@ struct CommonOpts {
     /// Disable QR code detection (enabled by default).
     #[arg(long)]
     no_qr: bool,
+    /// Detect axis-aligned 1D barcode patterns without decoding the payload.
+    #[arg(long)]
+    barcodes: bool,
 
     /// Offline OCR engine (`ocrs` portable pure-Rust default, or `vision` on macOS Neural Engine).
     #[arg(long, value_enum, default_value_t = CliEngine::Ocrs)]
@@ -179,6 +182,7 @@ struct ProjectConfig {
     style: Option<RedactionStyle>,
     padding_px: Option<u32>,
     detect_qr_codes: Option<bool>,
+    detect_barcodes: bool,
     regions: Vec<Region>,
     allowlist: Option<Allowlist>,
     custom_rules: Vec<CustomRule>,
@@ -327,6 +331,7 @@ fn build_pipeline_settings(
         padding_px,
         regions,
         allowlist,
+        detect_barcodes: common.barcodes || project.detect_barcodes,
         detect_qr_codes: !common.no_qr && project.detect_qr_codes.unwrap_or(true),
     };
     Ok((config, project.custom_rules))

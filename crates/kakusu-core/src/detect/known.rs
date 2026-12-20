@@ -80,6 +80,7 @@ static CI_PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
         .ascii_case_insensitive(true)
         .build([
             "bearer",
+            "authorization",
             "api-key",
             "accountkey=",
             "hooks.slack.com/services/",
@@ -366,7 +367,7 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
 });
 
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:(Authorization\s*:\s*Bearer)\s+|(?:x-api-key|api-key)[ \t]*:[ \t]*)([A-Za-z0-9._~+/=-]{6,})")
+    Regex::new(r"(?i)\b(?:((?:Proxy-)?Authorization[ \t]*:\s*(?:Bearer|Basic|Token|ApiKey))\s+|(?:x-api-key|api-key)[ \t]*:[ \t]*)([A-Za-z0-9._~+/?=!#%&*^@-][A-Za-z0-9._~+/?=!#$%&*^@:-]{5,})")
         .expect("valid HTTP credential header regex")
 });
 
@@ -374,17 +375,20 @@ fn detect_headers(text: &str, matches: &mut Vec<TextMatch>) {
     for caps in HEADER.captures_iter(text) {
         let Some(value) = caps.get(2) else { continue };
         let short = value.len() < 12;
+        let basic = caps
+            .get(1)
+            .is_some_and(|h| h.as_str().to_ascii_lowercase().ends_with("basic"));
         if super::context::is_placeholder_value(value.as_str())
-            || (short && !value.as_str().bytes().any(|b| b.is_ascii_digit()))
+            || (short && !basic && !value.as_str().bytes().any(|b| b.is_ascii_digit()))
         {
             continue;
         }
         let (kind, reason) = if caps.get(1).is_some() {
-            (SecretKind::Token, "HTTP `Authorization: Bearer` token")
+            (SecretKind::Token, "HTTP authorization credential")
         } else {
             (SecretKind::ApiKey, "HTTP `X-API-Key` header value")
         };
-        let end = value.end() + header_continuation_len(&text[value.end()..]);
+        let end = value.end() + continuation_len(&text[value.end()..]);
         matches.push(TextMatch {
             span: value.start()..end,
             kind,
@@ -398,9 +402,9 @@ fn detect_headers(text: &str, matches: &mut Vec<TextMatch>) {
     }
 }
 
-/// Extend a header only across immediately following, standalone token-like lines.
+/// Extend a credential only across immediately following, standalone token-like lines.
 /// Keep the newline in the span so the locator emits separate boxes per row.
-fn header_continuation_len(tail: &str) -> usize {
+pub(super) fn continuation_len(tail: &str) -> usize {
     let mut consumed = 0;
     let mut lines = tail.split_inclusive('\n');
     let Some(first) = lines.next() else { return 0 };
@@ -426,6 +430,61 @@ fn header_continuation_len(tail: &str) -> usize {
     consumed
 }
 
+// A prefix may be too short for any rule until the following row is joined.
+// Reuse the existing format rules and return offsets in the original document.
+fn detect_wrapped(text: &str, matches: &mut Vec<TextMatch>) {
+    if !text.contains('\n') {
+        return;
+    }
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let end = start + line.trim_end().len();
+        start += line.len();
+        let first = line
+            .trim_end()
+            .rsplit([' ', '\t', '=', ':', '"', '\''])
+            .next()
+            .unwrap_or_default();
+        if !(6..=256).contains(&first.len()) || PREFILTER.find(first).is_none_or(|m| m.start() != 0)
+        {
+            continue;
+        }
+        let mut joined = first.to_owned();
+        let mut cursor = start;
+        let mut wrapped = None;
+        for row in text[start..].split_inclusive('\n').take(3) {
+            let part = row.trim();
+            if !(4..=256).contains(&part.len())
+                || PREFILTER.find(part).is_some_and(|m| m.start() == 0)
+                || !(part.bytes().any(|b| b.is_ascii_digit())
+                    || part.bytes().all(|b| b.is_ascii_uppercase())
+                    || (part.len() >= 12 && part.bytes().any(|b| b.is_ascii_uppercase())))
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            {
+                break;
+            }
+            joined.push_str(part);
+            if let Some(rule) = RULES.iter().find(|rule| {
+                rule.regex
+                    .captures(&joined)
+                    .and_then(|c| c.get(rule.capture_group))
+                    .is_some_and(|m| m.range() == (0..joined.len()))
+            }) {
+                wrapped = Some(TextMatch {
+                    span: end - first.len()..cursor + row.trim_end().len(),
+                    kind: rule.kind,
+                    confidence: Confidence::Medium,
+                    reason: rule.reason.into(),
+                });
+            }
+            cursor += row.len();
+        }
+        matches.extend(wrapped);
+    }
+}
+
 /// Detects well-known secret formats (cloud keys, `SaaS` tokens, JWTs, PEM blocks, Bearer headers).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KnownFormatDetector;
@@ -445,6 +504,7 @@ impl Detector for KnownFormatDetector {
 
         let mut matches = Vec::new();
         detect_headers(text, &mut matches);
+        detect_wrapped(text, &mut matches);
         for rule in RULES.iter() {
             for caps in rule.regex.captures_iter(text) {
                 if let Some(m) = caps.get(rule.capture_group) {
@@ -588,6 +648,37 @@ mod tests {
                 &text[found[0].span.clone()],
                 "fake864\r\n  fakeContinuation5678"
             );
+        }
+    }
+
+    #[test]
+    fn auth_schemes_keep_the_header_name_and_scheme() {
+        for (header, value) in [
+            ("Authorization: Basic", "ZmFrZTph"),
+            ("Proxy-Authorization: Basic", "RmFrZTpmYWtlMTIz=="),
+            ("AUTHORIZATION: Token", "fake1234.token+value"),
+            ("Authorization: ApiKey", "fake?credential987"),
+            ("X-API-Key:", "demo!#%$*@1234"),
+        ] {
+            let text = format!("{header} {value}\nContent-Type: text/plain");
+            let got = KnownFormatDetector.detect(&text, Preset::Minimal);
+            assert_eq!(got.len(), 1);
+            assert_eq!(&text[got[0].span.clone()], value);
+        }
+    }
+
+    #[test]
+    fn split_prefix_needs_a_complete_known_format() {
+        let text = "demo: AKIAIOSFOD\r\n  NN7EXAMPLE\nSettings";
+        let matches = KnownFormatDetector.detect(text, Preset::Minimal);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(&text[matches[0].span.clone()], "AKIAIOSFOD\r\n  NN7EXAMPLE");
+        for bad in [
+            "AKIAIOSFOD\nPUBLIC_PORT=8080",
+            "AKIAIOSFOD\n\nNN7EXAMPLE",
+            "ghp_fake\nSettings",
+        ] {
+            assert_eq!(KnownFormatDetector.detect(bad, Preset::Minimal), Vec::new());
         }
     }
 

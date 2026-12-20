@@ -33,3 +33,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["a
 
 [dev-dependencies]
 image = { workspace = true, features = ["jpeg"] }
+
+# Native OCR is evaluated against the pixel corpus only. The app and CLI
+# continue to use embedded ocrs on Windows.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "=0.62.2", features = ["Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }

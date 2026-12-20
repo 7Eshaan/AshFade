@@ -14,10 +14,10 @@ const SENSITIVE_KEY_WORDS: &str = r"(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API[_ ]
 /// Matches `.env` / shell `export KEY=value` / YAML `key: value` / JSON `"key": "value"`.
 /// Captures:
 /// - group 1: key name
-/// - group 2: value content (without surrounding quotes)
+/// - group 2: value including paired quotes, so escaped punctuation is kept intact
 static KV_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     let pattern = format!(
-        r#"(?im)(?:^|[\s{{,])(?:export[ \t]+)?["']?([A-Za-z_][A-Za-z0-9_.-]*{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*|{SENSITIVE_KEY_WORDS})["']?[ \t]*(?:=|:)[ \t]*["']?([^\s"',}}\]]{{4,}})["']?"#
+        r#"(?im)(?:^|[\s{{,])(?:export[ \t]+)?["']?([A-Za-z_][A-Za-z0-9_.-]*{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*|{SENSITIVE_KEY_WORDS})["']?[ \t]*(?:=|:)[ \t]*("(?:\\[^\r\n]|[^"\\\r\n]){{4,}}"|'(?:\\[^\r\n]|[^'\\\r\n]){{4,}}'|["']?[^\s"',}}\]]{{4,}})"#
     );
     Regex::new(&pattern).expect("valid context key-value regex")
 });
@@ -74,6 +74,66 @@ pub(super) fn is_placeholder_value(val: &str) -> bool {
         || val.starts_with('<') && val.ends_with('>')
 }
 
+fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
+    for caps in KV_REGEX.captures_iter(text) {
+        let Some(key) = caps.get(1) else { continue };
+        let Some(val) = caps.get(2) else { continue };
+
+        // Avoid false positives on harmless non-secret keys ending in `key` like `primary_key` / `hotkey`.
+        let key_lower = key.as_str().to_ascii_lowercase();
+        if matches!(
+            key_lower.as_str(),
+            "primary_key"
+                | "foreign_key"
+                | "sort_key"
+                | "hotkey"
+                | "keybinding"
+                | "keyboard"
+                | "key"
+        ) {
+            continue;
+        }
+
+        let raw = val.as_str();
+        let quote = raw.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let closed = quote.is_some_and(|c| raw.ends_with(c));
+        let start = val.start() + usize::from(quote.is_some());
+        let mut end = val.end() - usize::from(closed);
+        // Unlike JSON separators, commas and brackets inside a bare shell
+        // assignment can be part of the credential.
+        if quote.is_none()
+            && text[key.end()..start].contains('=')
+            && text[end..].starts_with([',', ']', '}'])
+        {
+            end += text[end..]
+                .find(char::is_whitespace)
+                .unwrap_or(text.len() - end);
+        }
+        let value = &text[start..end];
+        if is_placeholder_value(value) {
+            continue;
+        }
+
+        // If the value is a URL/connection string with embedded `user:pass@host`,
+        // let `URL_CREDS_REGEX` below redact only the credentials cleanly.
+        if URL_CREDS_REGEX.is_match(value) {
+            continue;
+        }
+
+        let continuation = if closed {
+            0
+        } else {
+            super::known::continuation_len(&text[end..])
+        };
+        matches.push(TextMatch {
+            span: start..end + continuation,
+            kind: SecretKind::EnvSecret,
+            confidence: Confidence::Medium,
+            reason: format!("Secret value for key `{}`", key.as_str()),
+        });
+    }
+}
+
 /// Detects secret values by surrounding key name or URL credential syntax.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ContextDetector;
@@ -89,43 +149,9 @@ impl Detector for ContextDetector {
         }
 
         let mut matches = Vec::new();
+        super::session::detect(text, &mut matches);
 
-        for caps in KV_REGEX.captures_iter(text) {
-            let Some(key) = caps.get(1) else { continue };
-            let Some(val) = caps.get(2) else { continue };
-
-            // Avoid false positives on harmless non-secret keys ending in `key` like `primary_key` / `hotkey`.
-            let key_lower = key.as_str().to_ascii_lowercase();
-            if matches!(
-                key_lower.as_str(),
-                "primary_key"
-                    | "foreign_key"
-                    | "sort_key"
-                    | "hotkey"
-                    | "keybinding"
-                    | "keyboard"
-                    | "key"
-            ) {
-                continue;
-            }
-
-            if is_placeholder_value(val.as_str()) {
-                continue;
-            }
-
-            // If the value is a URL/connection string with embedded `user:pass@host`,
-            // let `URL_CREDS_REGEX` below redact only the credentials cleanly.
-            if URL_CREDS_REGEX.is_match(val.as_str()) {
-                continue;
-            }
-
-            matches.push(TextMatch {
-                span: val.start()..val.end(),
-                kind: SecretKind::EnvSecret,
-                confidence: Confidence::Medium,
-                reason: format!("Secret value for key `{}`", key.as_str()),
-            });
-        }
+        detect_assignments(text, &mut matches);
 
         for caps in URL_CREDS_REGEX.captures_iter(text) {
             if let Some(creds) = caps.get(1) {

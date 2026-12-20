@@ -3,10 +3,14 @@
 //! Coordinates are (left, top, right exclusive, bottom exclusive). A wrapped value
 //! gets one region per visible line. Keep-out areas guard nearby harmless content.
 
+#[cfg(target_os = "windows")]
+#[path = "coverage/windows.rs"]
+mod native_windows;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kakusu_core::{BBox, OcrBackend, Pipeline, PipelineConfig};
+use kakusu_core::{BBox, OcrBackend, Pipeline, PipelineConfig, SecretKind};
 use kakusu_ocr::OcrsBackend;
 
 type Bounds = (u32, u32, u32, u32);
@@ -122,6 +126,36 @@ const CORPUS: &[Sample] = &[
         keep: &[(22, 147, 382, 164), (22, 187, 190, 204)],
     },
     Sample {
+        file: "auth_context_fake.png",
+        sensitive: &[(311, 33, 635, 54), (188, 80, 390, 98), (324, 127, 512, 150)],
+        keep: &[
+            (25, 33, 290, 54),
+            (425, 80, 545, 98),
+            (546, 127, 615, 150),
+            (25, 175, 349, 198),
+        ],
+    },
+    Sample {
+        file: "recovery_fake.png",
+        sensitive: &[(25, 80, 145, 98), (25, 128, 145, 146)],
+        keep: &[(25, 32, 185, 53), (25, 175, 131, 198), (25, 224, 145, 242)],
+    },
+    Sample {
+        file: "wrapped_config_fake.png",
+        sensitive: &[(162, 32, 363, 50), (26, 80, 240, 98), (160, 175, 376, 197)],
+        keep: &[(26, 128, 240, 149), (25, 175, 138, 197)],
+    },
+    Sample {
+        file: "faint_text_fake.png",
+        sensitive: &[(147, 32, 336, 50), (188, 80, 375, 99)],
+        keep: &[(26, 128, 145, 146)],
+    },
+    Sample {
+        file: "barcode_fake.png",
+        sensitive: &[(40, 20, 230, 92)],
+        keep: &[(0, 0, 30, 112), (240, 0, 270, 112)],
+    },
+    Sample {
         file: "safe_settings_fake.png",
         sensitive: &[],
         keep: &[(0, 0, 850, 410)],
@@ -161,6 +195,20 @@ fn coverage_requires_every_pixel_and_allows_multiple_boxes() {
     assert!(!intersects(area, BBox::new(11, 1, 10, 10)));
 }
 
+// Use common expected kinds so both engines must classify the new fixtures
+// consistently even when their transcription or box geometry differs.
+fn expected_kinds(file: &str) -> Option<&'static [SecretKind]> {
+    use SecretKind::{Barcode, Email, EnvSecret, Token};
+    match file {
+        "auth_context_fake.png" => Some(&[Token, Token, Token]),
+        "recovery_fake.png" => Some(&[Token, Token]),
+        "wrapped_config_fake.png" => Some(&[EnvSecret, EnvSecret, EnvSecret]),
+        "faint_text_fake.png" => Some(&[EnvSecret, Email]),
+        "barcode_fake.png" => Some(&[Barcode]),
+        _ => None,
+    }
+}
+
 fn evaluate(backend: impl OcrBackend) {
     let name = backend.name();
     // Report first-use overhead separately. The desktop app primes Vision
@@ -169,12 +217,16 @@ fn evaluate(backend: impl OcrBackend) {
     backend.recognize(&image::RgbImage::new(64, 32)).unwrap();
     eprintln!("{name}: blank OCR warm-up {:.1?}", start.elapsed());
     let pipeline = Pipeline::with_defaults(backend, &[]);
-    let config = PipelineConfig::default();
+    let config = PipelineConfig {
+        detect_barcodes: true,
+        ..PipelineConfig::default()
+    };
     let mut times = Vec::new();
     let mut expected = 0;
     let mut missed = 0;
     let mut false_positives = 0;
     let mut keep_hits = 0;
+    let mut kind_errors = Vec::new();
 
     for sample in CORPUS {
         let file = sample.file;
@@ -194,6 +246,12 @@ fn evaluate(backend: impl OcrBackend) {
         let start = Instant::now();
         let (_, detections) = pipeline.detect(&image, &config).unwrap();
         times.push(start.elapsed());
+        if let Some(expected) = expected_kinds(file) {
+            let kinds: Vec<_> = detections.iter().map(|d| d.kind).collect();
+            if kinds != expected {
+                kind_errors.push((file, kinds));
+            }
+        }
         let boxes: Vec<_> = detections
             .iter()
             .filter(|d| d.enabled)
@@ -227,6 +285,7 @@ fn evaluate(backend: impl OcrBackend) {
         percentile(50),
         percentile(95)
     );
+    assert_eq!(kind_errors, Vec::new(), "{name} category mismatch");
     assert_eq!(
         (missed, false_positives, keep_hits),
         (0, 0, 0),

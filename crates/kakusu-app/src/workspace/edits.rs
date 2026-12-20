@@ -32,7 +32,7 @@ impl Skip {
             return false;
         }
         // Never transfer an ambiguous text exception onto new OCR.
-        if value.is_none() && self.kind != SecretKind::QrCode {
+        if value.is_none() && !self.kind.is_visual_code() {
             return self.generation == generation && self.rect == d.rect;
         }
         let a = self.rect;
@@ -148,7 +148,7 @@ impl LoadedImage {
 
     pub(super) fn identifier(&self, index: usize) -> Option<&str> {
         let d = self.detections.get(index)?;
-        if self.ocr.is_none() || index >= self.automatic_len || d.kind == SecretKind::QrCode {
+        if self.ocr.is_none() || index >= self.automatic_len || d.kind.is_visual_code() {
             return None;
         }
         self.matched_texts.get(&d.rect).map(String::as_str)

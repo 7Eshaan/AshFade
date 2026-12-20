@@ -190,7 +190,7 @@ pub(crate) fn run_detectors_on_ocr(
     ocr: &OcrOutput,
     image: &RgbImage,
     config: &AppConfig,
-    refresh_qr: bool,
+    refresh_codes: bool,
 ) -> (Vec<Detection>, HashMap<BBox, String>) {
     let mut detectors = default_detectors(&config.regions);
     if !config.custom_rules.is_empty() {
@@ -204,7 +204,8 @@ pub(crate) fn run_detectors_on_ocr(
         padding_px: config.padding_px,
         regions: config.regions.clone(),
         allowlist: config.allowlist.clone(),
-        detect_qr_codes: refresh_qr && config.detect_qr_codes,
+        detect_barcodes: refresh_codes && config.detect_barcodes,
+        detect_qr_codes: refresh_codes && config.detect_qr_codes,
     };
     let mut values = HashMap::new();
     let detections = detect_from_ocr(
@@ -454,6 +455,42 @@ mod tests {
             assert!(found.iter().any(|d| d.kind == SecretKind::ApiKey));
             assert!(values.values().any(|v| v == "XYZ-112233"));
         }
+    }
+
+    #[test]
+    fn barcodes_are_opt_in_and_never_become_text_exceptions() {
+        let image = image::load_from_memory(include_bytes!(
+            "../../kakusu-ocr/tests/fixtures/barcode_fake.png"
+        ))
+        .unwrap()
+        .into_rgb8();
+        let mut app = AppConfig {
+            ocr_engine: OcrEngineKind::Ocrs,
+            detect_qr_codes: false,
+            ..AppConfig::default()
+        };
+        let engine = OcrEngineHandle::default();
+        assert_eq!(engine.scan(&image, &app).unwrap().detections, Vec::new());
+        app.detect_barcodes = true;
+        let scan = engine.scan(&image, &app).unwrap();
+        assert_eq!(scan.detections.len(), 1);
+        assert_eq!(scan.detections[0].kind, SecretKind::Barcode);
+        assert!(scan.matched_texts.is_empty());
+        let pipeline = Pipeline::with_defaults(Replay(scan.ocr.clone()), &[]);
+        let config = PipelineConfig {
+            detect_qr_codes: false,
+            detect_barcodes: true,
+            ..PipelineConfig::default()
+        };
+        assert_eq!(pipeline.detect(&image, &config).unwrap().1, scan.detections);
+        assert_eq!(
+            run_detectors_on_ocr(&scan.ocr, &image, &app, true).0,
+            scan.detections
+        );
+        assert_eq!(
+            run_detectors_on_ocr(&scan.ocr, &image, &app, false).0,
+            Vec::new()
+        );
     }
 
     #[test]

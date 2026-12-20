@@ -56,6 +56,8 @@ pub(crate) struct AppConfig {
     pub(crate) scan_animation: bool,
     /// Scan image pixels for QR codes (2FA TOTP, Wi-Fi credentials, auth links).
     pub(crate) detect_qr_codes: bool,
+    /// Scan for axis-aligned 1D barcode patterns.
+    pub(crate) detect_barcodes: bool,
     /// Enabled regional PII packs (India, US, EU).
     pub(crate) regions: Vec<Region>,
     /// Pixel padding around detected secret boxes.
@@ -77,6 +79,7 @@ impl Default for AppConfig {
             auto_watch: false,
             scan_animation: true,
             detect_qr_codes: true,
+            detect_barcodes: false,
             regions: Vec::new(),
             padding_px: 4,
             allowlist: Allowlist::default(),
