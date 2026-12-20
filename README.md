@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 
 - On macOS, installs the `kakusu` CLI to `~/.local/bin` and **`Kakusu.app`** (with custom icon) into `/Applications/Kakusu.app`.
 - On Linux, installs `kakusu` and `kakusu-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.3.0` to pin a specific tag.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.4.0` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
@@ -141,7 +141,7 @@ kakusu-app screenshot.png   # Open and scan a file directly
 
 **Right-click a text finding** to choose **Skip once** for this image. For a single recognized value, **Always allow** saves that value in plain text in your local `config.toml` and leaves it visible in future scans. You can remove saved exceptions in Settings.
 
-### Live Shield for macOS (source builds)
+### Live Shield for macOS (v0.4.0+)
 
 Use Kakusu to prepare a window for your recorder, stream or screen-watching agent. **Share only the window named Kakusu — Protected Preview.** A viewer with independent screen access can still see your desktop. Kakusu captures no audio and saves no video.
 
@@ -156,7 +156,7 @@ Use Kakusu to prepare a window for your recorder, stream or screen-watching agen
 
 **Auto-start** optionally watches an app launch, including when already running at Kakusu startup. It cannot detect recording activity. New applications require a fresh session. Editing pins preserves the capture scope. Changing the OCR engine, regional rules, barcode scanning or effective Shield padding (minimum 8 px) stops the preview until you restart Shield. **Desktop boxes** are optional local hints that can lag or be absent from another app's capture.
 
-### Agent Shield for macOS (source builds)
+### Agent Shield for macOS (v0.4.0+)
 
 A computer-use client can request a protected PNG using the saved Live Shield policy. Set up the source and permissions first. Read stdout as binary.
 
@@ -210,7 +210,7 @@ Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-c
 ```yaml
 repos:
   - repo: https://github.com/7Eshaan/Kakusu
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: kakusu-check
 ```
