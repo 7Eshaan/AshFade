@@ -294,10 +294,27 @@ fn apply_irreversible_blur(
     let corner_r = (half_w.min(half_h) * 0.45).min(6.0);
     let rim_shift: f32 = if luma < 128.0 { 16.0 } else { -16.0 };
 
+    // Beyond the rim the pill is opaque. Only the two edge rows
+    // and the rounded ends need an SDF and background blend.
+    let margin = (corner_r + 2.0).ceil() as usize;
     for ly in 0..h {
         let ny = ly as f32 / hf;
         let fy = ly as f32 + 0.5;
-        for lx in 0..w {
+        let interior = ly >= 2 && ly + 2 < h && 2 * margin < w;
+        let start = (rect.y as usize + ly) * dst.width() as usize + rect.x as usize;
+        let row = &mut dst.as_mut().as_chunks_mut::<3>().0[start..start + w];
+        let pixels = &scratch.buf[ly * w..(ly + 1) * w];
+        if interior {
+            for (out, pix) in row[margin..w - margin].iter_mut().zip(&pixels[margin..]) {
+                *out = pix.map(|v| v.round() as u8);
+            }
+        }
+        let ends = if interior {
+            [0..margin, w - margin..w]
+        } else {
+            [0..w, 0..0]
+        };
+        for lx in ends.into_iter().flatten() {
             let nx = lx as f32 / wf;
             let fx = lx as f32 + 0.5;
             let sdf = sd_rounded_box(fx, fy, cx, cy, half_w, half_h, corner_r);
@@ -305,7 +322,7 @@ fn apply_irreversible_blur(
             let rim_cov = (1.15 - sdf.abs()).clamp(0.0, 1.0) * pill_cov * 0.45;
 
             let bg = bilinear_border_color(&palette, nx, ny);
-            let pix = scratch.buf[ly * w + lx];
+            let pix = pixels[lx];
             let red = (bg[0] + (pix[0] - bg[0]) * pill_cov + rim_shift * rim_cov)
                 .round()
                 .clamp(0.0, 255.0) as u8;
@@ -315,11 +332,7 @@ fn apply_irreversible_blur(
             let blue = (bg[2] + (pix[2] - bg[2]) * pill_cov + rim_shift * rim_cov)
                 .round()
                 .clamp(0.0, 255.0) as u8;
-            dst.put_pixel(
-                rect.x + lx as u32,
-                rect.y + ly as u32,
-                Rgb([red, green, blue]),
-            );
+            row[lx] = [red, green, blue];
         }
     }
 }
@@ -535,8 +548,11 @@ fn fill_rounded_pill(
     let interior_margin = (radius + 2.5).ceil() as u32;
     let inner_left = interior_margin.min(width);
     let inner_right = width.saturating_sub(interior_margin);
-    let inner_top = interior_margin.min(height);
-    let inner_bottom = height.saturating_sub(interior_margin);
+    // Away from the rounded ends the signed distance is simply the
+    // negative distance to the nearest straight edge. At 2 px both
+    // coverages have saturated, even on rows inside the corner radius.
+    let inner_top = 2;
+    let inner_bottom = height.saturating_sub(2);
 
     for ly in 0..height {
         let ny = ly as f32 / hf;
@@ -571,9 +587,10 @@ fn fill_rounded_pill(
             for lx in 0..inner_left {
                 paint_edge(dst, lx);
             }
-            for lx in inner_left..inner_right {
-                dst.put_pixel(rect.x + lx, rect.y + ly, interior_rgb);
-            }
+            let row = (rect.y + ly) as usize * dst.width() as usize + rect.x as usize;
+            dst.as_mut().as_chunks_mut::<3>().0
+                [row + inner_left as usize..row + inner_right as usize]
+                .fill(interior_rgb.0);
             for lx in inner_right..width {
                 paint_edge(dst, lx);
             }

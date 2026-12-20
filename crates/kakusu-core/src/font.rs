@@ -1,5 +1,5 @@
-//! Minimal zero-dependency 5×7 bitmap pixel font for rendering crisp `Label` chips
-//! and generating synthetic test screenshots without system font dependencies.
+//! Anti-aliased vector lettering for Label chips. Tests also use a small 5×7
+//! bitmap font to draw synthetic screenshots without system fonts.
 
 use image::{Rgb, RgbImage};
 

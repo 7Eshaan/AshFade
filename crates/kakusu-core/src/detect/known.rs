@@ -21,6 +21,8 @@ struct KnownRule {
 static PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new([
         "AKIA",
+        "AK1A",
+        "AKlA",
         "ASIA",
         "ABIA",
         "ACCA",
@@ -103,7 +105,7 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
     let defs: &[(&str, SecretKind, Confidence, &str, usize)] = &[
         // AWS Access Key ID (IAM, STS, AWS Organizations, etc.)
         (
-            r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b",
+            r"\b((?:AK[I1l]A|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b",
             SecretKind::ApiKey,
             Confidence::High,
             "AWS access key ID (`AKIA`/`ASIA` + 16 chars)",
@@ -111,10 +113,19 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
         ),
         // Truncated access key in a UI. Require an explicit truncation marker.
         (
-            r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{8,15})(?:…|\.+(?:\s|$))",
+            r"\b((?:AK[I1l]A|ASIA|ABIA|ACCA)[0-9A-Za-z]{8,15})[ \t]*(?:…|[.·•․∙。]+(?:\s|$))",
             SecretKind::ApiKey,
             Confidence::Medium,
             "Truncated AWS access key ID",
+            1,
+        ),
+        // OCR can drop a trailing ellipsis entirely. Require a key label
+        // and a truncated ID occupying the rest of that same row.
+        (
+            r"(?m)\b(?i:key)[ \t]*[:=][ \t]*((?:AK[I1l]A|ASIA|ABIA|ACCA)[0-9A-Za-z]{8,15})[ \t]*\r?$",
+            SecretKind::ApiKey,
+            Confidence::Medium,
+            "Labeled AWS access key fragment",
             1,
         ),
         // GitHub tokens (classic + fine-grained)
@@ -665,11 +676,16 @@ mod tests {
     #[test]
     fn truncated_credentials_need_evidence_and_headers_stop_before_unrelated_lines() {
         let det = KnownFormatDetector;
-        for marker in ["...", "…"] {
+        for marker in ["...", "…", " ···", " ...", ""] {
             let line = format!("Key: AKIAIOSFODNN{marker}");
             let matches = det.detect(&line, Preset::Minimal);
             assert_eq!(matches.len(), 1);
             assert_eq!(&line[matches[0].span.clone()], "AKIAIOSFODNN");
+        }
+        for value in ["AK1AIOSFODNN", "AKlAIOSFODNN", "AKIAiOSFODNN"] {
+            let line = format!("Key: {value} …");
+            let found = det.detect(&line, Preset::Minimal);
+            assert_eq!(&line[found[0].span.clone()], value);
         }
         for line in [
             "AKIAIOSFODNN",

@@ -737,13 +737,26 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
     }
 
     // A repeated run into a nested directory must not ingest previous outputs.
+    let source = input_dir.canonicalize()?;
     let output_root = if out_dir.try_exists()? {
         let root = out_dir.canonicalize()?;
-        (root != input_dir.canonicalize()?).then_some(root)
+        if source == root {
+            bail!("batch output must not be the input directory");
+        }
+        Some(root)
     } else {
         None
     };
     let files = collect_image_files(&[input_dir.to_path_buf()], output_root.as_deref())?;
+    // A symlinked input can point at a destination outside the source tree.
+    let inputs = if output_root.is_some() {
+        files
+            .iter()
+            .map(|file| file.canonicalize())
+            .collect::<std::io::Result<HashSet<_>>>()?
+    } else {
+        HashSet::new()
+    };
     let mut targets = HashSet::new();
     let mut jobs = Vec::with_capacity(files.len());
     for path in &files {
@@ -765,6 +778,19 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
                 "batch output would follow a symbolic link: {}",
                 dest.display()
             );
+        }
+        if dest.try_exists()? {
+            if inputs.contains(&dest.canonicalize()?) {
+                bail!("batch output would overwrite an input: {}", dest.display());
+            }
+            let meta = fs::metadata(&dest)?;
+            if !meta.is_file() {
+                bail!("not a regular batch output file: {}", dest.display());
+            }
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
+                bail!("batch output has multiple hard links: {}", dest.display());
+            }
         }
         jobs.push((path, dest));
     }

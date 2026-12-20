@@ -50,7 +50,7 @@ static PHONE_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CARD_CANDIDATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     // Match standard grouped payment cards (4-4-4-4, 4-4-4-4-3, Amex 4-6-5) or contiguous 13-19 digits,
     // avoiding space-separated single-digit table rows (`1 2 3 4 ...`).
-    Regex::new(r"\b(\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,4})?|\d{4}[ -]\d{6}[ -]\d{5}|\d{13,19})\b")
+    Regex::new(r"\b(\d{4}(?:[ -]\d{4}){2}(?:[ -]\d{4})?(?:[ -]\d{1,3})?|\d{4}[ -]\d{6}[ -]\d{5}|\d{13,19})\b")
         .expect("valid card candidate regex")
 });
 
@@ -359,37 +359,42 @@ fn detect_network_addresses(text: &str, matches: &mut Vec<TextMatch>) {
     }
 }
 
+// A neighboring expiry date or currency column can extend a valid number.
+// Retry only at group boundaries, longest first. Never truncate a digit run.
+fn validated_span(candidate: &str, validate: fn(&str) -> bool) -> Option<usize> {
+    let mut compact = String::with_capacity(candidate.len());
+    let mut end = candidate.len();
+    loop {
+        let prefix = &candidate[..end];
+        compact.clear();
+        compact.extend(prefix.chars().filter(|c| !matches!(c, ' ' | '-')));
+        if validate(&compact) {
+            return Some(end);
+        }
+        end = prefix.rfind([' ', '-'])?;
+    }
+}
+
 fn detect_financial(text: &str, matches: &mut Vec<TextMatch>) {
-    for caps in CARD_CANDIDATE_RE.captures_iter(text) {
-        if let Some(m) = caps.get(1) {
-            let raw = m.as_str().trim_end_matches([' ', '-']);
-            let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
-            if luhn_valid(&digits) {
-                matches.push(TextMatch {
-                    span: m.start()..(m.start() + raw.len()),
-                    kind: SecretKind::Financial,
-                    confidence: Confidence::High,
-                    reason: "Payment card number (Luhn-validated)".into(),
-                });
-            }
+    for m in CARD_CANDIDATE_RE.find_iter(text) {
+        if let Some(len) = validated_span(m.as_str(), luhn_valid) {
+            matches.push(TextMatch {
+                span: m.start()..m.start() + len,
+                kind: SecretKind::Financial,
+                confidence: Confidence::High,
+                reason: "Payment card number (Luhn-validated)".into(),
+            });
         }
     }
 
-    for caps in IBAN_CANDIDATE_RE.captures_iter(text) {
-        if let Some(m) = caps.get(1) {
-            let compact: String = m
-                .as_str()
-                .chars()
-                .filter(|c| !matches!(c, ' ' | '-'))
-                .collect();
-            if iban_mod97_valid(&compact) {
-                matches.push(TextMatch {
-                    span: m.start()..m.end(),
-                    kind: SecretKind::Financial,
-                    confidence: Confidence::High,
-                    reason: "IBAN account number (mod-97 validated)".into(),
-                });
-            }
+    for m in IBAN_CANDIDATE_RE.find_iter(text) {
+        if let Some(len) = validated_span(m.as_str(), iban_mod97_valid) {
+            matches.push(TextMatch {
+                span: m.start()..m.start() + len,
+                kind: SecretKind::Financial,
+                confidence: Confidence::High,
+                reason: "IBAN account number (mod-97 validated)".into(),
+            });
         }
     }
 }
@@ -438,6 +443,26 @@ fn detect_host_identities(text: &str, matches: &mut Vec<TextMatch>) {
 mod tests {
     use super::PiiDetector;
     use crate::detect::{Detector, Preset, SecretKind};
+
+    #[test]
+    fn financial_checks_do_not_swallow_adjacent_columns() {
+        for (text, expected) in [
+            ("4242 4242 4242 4242 12/30", "4242 4242 4242 4242"),
+            (
+                "GB82 WEST 1234 5698 7654 32 EUR",
+                "GB82 WEST 1234 5698 7654 32",
+            ),
+            ("DE89 3704 0044 0532 0130 00", "DE89 3704 0044 0532 0130 00"),
+            ("GB82WEST12345698765432 EUR", "GB82WEST12345698765432"),
+        ] {
+            let hits = PiiDetector.detect(text, Preset::Balanced);
+            assert!(
+                hits.iter()
+                    .any(|m| m.kind == SecretKind::Financial && &text[m.span.clone()] == expected),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn url_credentials_are_handled_by_context_but_query_and_path_emails_are_pii() {

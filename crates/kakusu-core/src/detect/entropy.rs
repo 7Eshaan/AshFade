@@ -14,7 +14,7 @@ pub fn shannon_entropy(token: &str) -> f64 {
     }
 
     let mut entropy = 0.0;
-    for &count in &counts[43..=122] {
+    for &count in &counts {
         if count > 0 {
             let p = f64::from(count) / len;
             entropy -= p * p.log2();
@@ -123,6 +123,11 @@ fn looks_benign_token(token: &str) -> bool {
 mod tests {
     use super::{EntropyDetector, shannon_entropy};
     use crate::detect::{Detector, Preset};
+
+    #[test]
+    fn entropy_counts_non_token_bytes_too() {
+        assert_eq!(super::shannon_entropy("!!~~"), 1.0);
+    }
 
     #[test]
     fn catches_random_secret_only_in_paranoid_mode() {

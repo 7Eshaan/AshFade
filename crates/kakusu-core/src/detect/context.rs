@@ -30,6 +30,16 @@ static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid URL credentials regex")
 });
 
+// The left edge of a redaction can obscure the slashes of a database URL.
+// Allow one misread glyph only when the rest is a separate host and port.
+// Never treat an attached credential, @, query or arbitrary field as a chip.
+static REDACTED_DATABASE_URL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:postgres(?:ql)?|mysql|mongodb|redis):(?:/[,./]?|[a-z0-9])?[ \t]+(?:secret[ \t]+)?[a-z0-9-]+(?:\.[a-z0-9-]+)+:[0-9]{1,5}(?:/[a-z0-9_./-]*)?[ \t]*$",
+    )
+    .expect("valid redacted database URL regex")
+});
+
 /// Matches URL query parameters (`?name=value` / `&name=value`) and whitespace-preceded
 /// AWS `SigV4` query parameters (`X-Amz-Signature=value`).
 /// Captures group 1 or 2: parameter name, group 3: parameter value only.
@@ -236,6 +246,30 @@ fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
         if is_placeholder_value(value) {
             continue;
         }
+        // Vision can insert a word break inside the literal placeholder.
+        // Require the entire remaining row, never just a shared prefix.
+        if quote.is_none()
+            && value.len() < "placeholder".len()
+            && "placeholder".as_bytes()[..value.len()].eq_ignore_ascii_case(value.as_bytes())
+            && text[start..].lines().next().is_some_and(|line| {
+                line.bytes()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .map(|b| b.to_ascii_lowercase())
+                    .eq(b"placeholder".iter().copied())
+            })
+        {
+            continue;
+        }
+
+        if key.as_str().eq_ignore_ascii_case("DATABASE_URL")
+            && quote.is_none()
+            && text[start..]
+                .lines()
+                .next()
+                .is_some_and(|line| REDACTED_DATABASE_URL.is_match(line))
+        {
+            continue;
+        }
 
         // If the value is a URL/connection string with embedded `user:pass@host`,
         // let `URL_CREDS_REGEX` below redact only the credentials cleanly.
@@ -245,11 +279,10 @@ fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
 
         // Skip Cookie / Set-Cookie lines handled surgically by `session.rs` so attributes aren't eaten.
         let line_prefix = text[line_start..key.start()].trim_start();
-        if line_prefix.len() >= 7
-            && (line_prefix[..7].eq_ignore_ascii_case("cookie:")
-                || (line_prefix.len() >= 11
-                    && line_prefix[..11].eq_ignore_ascii_case("set-cookie:")))
-        {
+        if line_prefix.split_once(':').is_some_and(|(name, _)| {
+            let name = name.trim_end();
+            name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("set-cookie")
+        }) {
             continue;
         }
 
@@ -325,7 +358,7 @@ impl Detector for ContextDetector {
                     span: val.start()..val.end(),
                     kind: SecretKind::EnvSecret,
                     confidence: Confidence::High,
-                    reason: format!("Secret URL query parameter `{param_str}`"),
+                    reason: "Secret URL query parameter".into(),
                 });
             }
         }
@@ -367,6 +400,38 @@ impl Detector for ContextDetector {
 mod tests {
     use super::ContextDetector;
     use crate::detect::{Detector, Preset};
+
+    #[test]
+    fn multilingual_prefix_cannot_split_a_utf8_character() {
+        for text in [
+            "Status🔒 PASSWORD=fake_demo_123",
+            "123456789🔒 PASSWORD=fake_demo_123",
+        ] {
+            let found = ContextDetector.detect(text, Preset::Balanced);
+            assert_eq!(found.len(), 1);
+            assert_eq!(&text[found[0].span.clone()], "fake_demo_123");
+        }
+    }
+
+    #[test]
+    fn query_reason_never_copies_arbitrary_ocr_text() {
+        let text = "?token_demo_canary=fake_demo_123";
+        let found = ContextDetector.detect(text, Preset::Balanced);
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].reason.contains("demo"));
+    }
+
+    #[test]
+    fn cookie_context_keeps_sensitive_assignments_outside_session_rules() {
+        for text in [
+            "Cookie: api_key=fake_demo_123; theme=light",
+            "Cookie: theme=light; password=fake_demo_123",
+        ] {
+            let found = ContextDetector.detect(text, Preset::Balanced);
+            assert_eq!(found.len(), 1);
+            assert_eq!(&text[found[0].span.clone()], "fake_demo_123");
+        }
+    }
 
     #[test]
     fn captures_complete_flags_prefix_keys_and_password_only_urls() {
@@ -486,9 +551,31 @@ mod tests {
     }
 
     #[test]
+    fn clipped_scheme_needs_an_isolated_host_and_port_after_the_mask() {
+        for prefix in ["postgres:/,", "postgres:", "postgres: SECRET", "postgres:T"] {
+            let row = format!("DATABASE_URL={prefix} db.test:5432/demo");
+            assert_eq!(ContextDetector.detect(&row, Preset::Balanced), Vec::new());
+        }
+        for row in [
+            "DATABASE_URL=postgres:fake_demo db.test:5432/demo",
+            "DATABASE_URL=postgres:T",
+            "PASSWORD=postgres:T db.test:5432/demo",
+            "DATABASE_URL=postgres:T fake@db.test:5432/demo",
+            "DATABASE_URL=postgres://fake:fake@db.test:5432/demo",
+        ] {
+            assert!(
+                !ContextDetector.detect(row, Preset::Balanced).is_empty(),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
     fn skips_harmless_keys_and_label_chips() {
         let det = ContextDetector;
         for safe in [
+            "API_TOKEN=placeho lder",
+            "API_TOKEN=place holder",
             "AWS_ACCESS_KEY_ID=APIKEY",
             "AWS_ACCESS_KEY_ID=API KEY",
             "DATABASE_URL=postgres://",

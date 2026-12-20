@@ -8,7 +8,7 @@ use super::{Confidence, SecretKind, TextMatch, context::is_placeholder_value};
 static COOKIE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:set-)?cookie[ \t]*:[ \t]*").unwrap());
 static SESSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)^_?(?:_(?:secure|host)-)?(?:[a-z0-9_.-]+[._-])?(?:sid|(?:j|php|asp\.net_)?session(?:[._-]?(?:id|token|key))?|connect\.sid|auth(?:[_-]?token)?|(?:access|refresh|id)[_-]?token|jwt)[ \t]*=[ \t]*["']?([^;"'\s]{4,})"#).unwrap()
+    Regex::new(r#"(?i)^_?(?:_(?:secure|host)-)?(?:[a-z0-9_.-]+[._-])?(?:sid|(?:j|php|asp\.net_)?session(?:[._-]?(?:id|token|key))?|connect\.sid|auth(?:[_-]?token)?|(?:access|refresh|id)[_-]?token|jwt|token|password|passwd|secret|api[_-]?key)[ \t]*=[ \t]*["']?([^;"'\s]{4,})"#).unwrap()
 });
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:backup|recovery|emergency)[ _-]+codes?\b[ \t:=-]*").unwrap()

@@ -345,18 +345,15 @@ impl KakusuWorkspace {
         workspace
     }
 
-    /// Receives a newly copied clipboard image from the unified Auto-Watch loop without
-    /// clobbering an actively edited, dragged, or reviewed session.
-    pub(crate) fn handle_auto_watch_image(
-        &mut self,
-        rgb: RgbImage,
-        job: Job,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Defer polling until the current scan completes. Reading first would
+    /// mark a new clipboard sequence as seen and silently lose the next job.
+    pub(crate) fn poll_auto_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.config.auto_watch || self.scan == ScanState::Pending {
             return;
         }
+        let Some((rgb, job)) = clipboard::read_for_scan(cx, Origin::Watch) else {
+            return;
+        };
         let has_active_work = self.drag_selection.is_some()
             || self.edit_drag.is_some()
             || self.review.active()
@@ -607,8 +604,6 @@ impl KakusuWorkspace {
         let original = Arc::new(rgb);
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.preview_task = None;
-        self.copy_task = None;
         let generation = self.scan_generation;
 
         self.session = Some(LoadedImage {
@@ -698,6 +693,9 @@ impl KakusuWorkspace {
                 view.desktop.set_resting_icon(view.config.auto_watch);
 
                 if let Ok((scan, redacted_render, scratch)) = scan_outcome {
+                    // A preview requested during OCR still contains the old findings.
+                    view.preview_task = None;
+                    view.preview_generation = view.preview_generation.wrapping_add(1);
                     view.edit_drag = None;
                     view.hovered_detection = None;
                     let found_any = !scan.detections.is_empty();
@@ -959,7 +957,7 @@ impl KakusuWorkspace {
         let detections = session.detections.clone();
         let style = self.config.style;
         let enabled_count = detections.iter().filter(|d| d.enabled).count();
-        let scan_gen = self.scan_generation;
+        let revision = (self.scan_generation, self.preview_generation);
         let was_reviewed = self.scan == ScanState::Reviewed;
 
         // Offload full-frame redaction + clean PNG encoding off the UI thread (0 ms UI stall on 4K).
@@ -979,7 +977,12 @@ impl KakusuWorkspace {
                 .await;
 
             let _ = this.update_in(cx, |view, window, cx| {
-                if view.scan_generation != scan_gen {
+                if revision != (view.scan_generation, view.preview_generation)
+                    || view.export_error(job.is_some()).is_some()
+                {
+                    if revision.0 == view.scan_generation {
+                        view.show_toast("Image edited · Copy again when ready", false, window, cx);
+                    }
                     return;
                 }
                 match rendered {
@@ -1391,6 +1394,7 @@ impl KakusuWorkspace {
             return;
         }
         let generation = self.scan_generation;
+        let preview = self.preview_generation;
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             "Have you checked the entire screenshot?",
@@ -1401,8 +1405,10 @@ impl KakusuWorkspace {
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(1) = answer.await {
                 let _ = this.update(cx, |view, cx| {
-                    view.scan.confirm_review(view.scan_generation, generation);
-                    cx.notify();
+                    if view.preview_generation == preview {
+                        view.scan.confirm_review(view.scan_generation, generation);
+                        cx.notify();
+                    }
                 });
             }
         })
@@ -1607,7 +1613,6 @@ impl KakusuWorkspace {
             self.desktop.set_resting_icon(self.config.auto_watch);
         }
         if self.config.auto_watch {
-            clipboard::arm(cx);
             self.show_toast(
                 "Auto-Watch armed — new screenshots will be cleaned automatically",
                 false,

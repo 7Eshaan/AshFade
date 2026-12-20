@@ -47,13 +47,17 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Fetch pinned OCR models (SHA-256 verified)
-        run: cargo xtask fetch-models
+        run: cargo run --locked -p xtask -- fetch-models
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build Linux binaries
         run: cargo build --locked -p kakusu-cli -p kakusu-app
-      - name: Test workspace
-        run: cargo test --locked --workspace -- --show-output
+      - name: Test workspace and redaction invariants
+        env:
+          PROPTEST_CASES: "1024"
+        run: cargo test --locked --workspace --no-fail-fast
+      - name: Test Linux installer and reject corrupt updates
+        run: sh .github/tests/install-linux.sh
 
   supply-chain:
     name: Supply Chain & Offline Guarantee
@@ -64,7 +68,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
-      - name: Verify single GPUI version in lockfile
+      - name: Audit all locked packages including inactive targets
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          banned = {item["crate"] for item in tomllib.loads(Path("deny.toml").read_text())["bans"]["deny"]}
+          for package in packages:
+              if package["name"] in banned:
+                  raise SystemExit(f"Banned package: {package['name']}")
+              if "source" in package and package["source"] != "registry+https://github.com/rust-lang/crates.io-index":
+                  raise SystemExit(f"Unexpected source: {package['name']}")
+          for name in ("gpui", "gpui_platform"):
+              if [p["version"] for p in packages if p["name"] == name] != ["0.3.0"]:
+                  raise SystemExit(f"Expected exactly one {name} 0.3.0")
+          print(f"Audited {len(packages)} packages")
+          PY
+      - name: Verify single GPUI version in app graph
         run: |
           set -euo pipefail
           count=$(cargo tree --locked -p kakusu-app -i gpui 2>/dev/null | grep -c '^gpui v' || true)
@@ -98,12 +119,20 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Fetch pinned OCR models (SHA-256 verified)
-        run: cargo xtask fetch-models
+        run: cargo run --locked -p xtask -- fetch-models
       - name: Clippy (macOS, precompiled Metal shaders)
         if: runner.os == 'macOS'
         run: |
           cargo clippy --locked --workspace --exclude kakusu-app --all-targets -- -D warnings
           cargo clippy --locked -p kakusu-app --no-default-features --all-targets -- -D warnings
+      - name: Parse Windows installer without running it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path ./install.ps1).Path, [ref]$null, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
       - name: Clippy (Windows)
         if: runner.os == 'Windows'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -111,20 +140,11 @@ jobs:
         run: cargo build --locked -p kakusu-cli -p kakusu-core -p kakusu-ocr
       - name: Build GPUI app
         run: cargo build --locked -p kakusu-app ${{ matrix.extra_args }}
-      - name: Apple Vision recall and pixel coverage
-        if: runner.os == 'macOS'
-        run: |
-          cargo test --locked -p kakusu-ocr --lib
-          cargo test --locked -p kakusu-ocr --test recall_suite recall_apple_vision -- --nocapture
-          cargo test --locked -p kakusu-ocr --test coverage vision -- --nocapture
-      - name: Windows OCR coverage
-        if: runner.os == 'Windows'
-        run: cargo test --locked -p kakusu-ocr --test coverage -- --nocapture
+      - name: Test core, both available OCR backends, CLI and packaging
+        run: cargo test --locked --workspace --exclude kakusu-app --no-fail-fast -- --nocapture
+      - name: Test desktop integration
+        run: cargo test --locked -p kakusu-app ${{ matrix.extra_args }}
       - name: Evaluate native Windows OCR against the pixel corpus
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         run: cargo test --locked -p kakusu-ocr --test coverage native_windows_coverage -- --ignored --nocapture
-      - name: CLI and desktop detection parity
-        run: |
-          cargo test --locked -p kakusu-cli --test cli_e2e
-          cargo test --locked -p kakusu-app ${{ matrix.extra_args }}

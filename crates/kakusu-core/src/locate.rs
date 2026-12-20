@@ -251,8 +251,13 @@ fn merge_with_sources(
                 let (existing, existing_src) = merged.swap_remove(idx);
                 let rect = existing.rect.union(combined.rect);
                 src = existing_src.combine(src);
-                // `existing` arrived first so its confidence >= `combined.confidence`.
-                combined = Detection { rect, ..existing };
+                // A bridge may absorb several existing boxes in any order.
+                if existing.confidence >= combined.confidence {
+                    combined = existing;
+                }
+                combined.rect = rect;
+                // The union can reach an earlier nonintersecting box.
+                idx = 0;
             } else {
                 idx += 1;
             }
@@ -309,6 +314,37 @@ mod tests {
     use super::{DocumentIndex, slice_word_box};
     use crate::detect::{Confidence, SecretKind, TextMatch};
     use crate::ocr::{BBox, OcrOutput, TextLine, Word};
+
+    #[test]
+    fn bridge_merge_preserves_strongest_finding_and_revisits_expanded_bounds() {
+        use crate::detect::Detection;
+        let finding = |rect, confidence| Detection {
+            kind: SecretKind::Email,
+            confidence,
+            rect,
+            reason: format!("{confidence:?}"),
+            enabled: true,
+        };
+        for (a, b, c) in [
+            (
+                BBox::new(0, 0, 10, 10),
+                BBox::new(15, 0, 10, 10),
+                BBox::new(8, 0, 10, 10),
+            ),
+            (
+                BBox::new(0, 0, 10, 10),
+                BBox::new(12, 0, 10, 20),
+                BBox::new(8, 9, 10, 10),
+            ),
+        ] {
+            let merged = super::merge_overlapping_detections(vec![
+                finding(a, Confidence::High),
+                finding(b, Confidence::Medium),
+                finding(c, Confidence::Low),
+            ]);
+            assert_eq!(merged, [finding(a.union(b).union(c), Confidence::High)]);
+        }
+    }
 
     #[test]
     fn sub_word_interpolation_redacts_only_value_after_equals() {

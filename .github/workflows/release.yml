@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,24 +41,16 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
-            ext: ""
             app_args: "--no-default-features"
-            archive: tar.gz
           - os: macos-15-intel
             target: x86_64-apple-darwin
-            ext: ""
             app_args: "--no-default-features"
-            archive: tar.gz
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            ext: ""
             app_args: ""
-            archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            ext: ".exe"
             app_args: ""
-            archive: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -91,8 +83,14 @@ jobs:
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             pkg-config
+      - name: Set archive version for tags and manual test builds
+        shell: bash
+        run: |
+          version="test-${GITHUB_SHA}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="$GITHUB_REF_NAME"; fi
+          echo "ARCHIVE_VERSION=$version" >> "$GITHUB_ENV"
       - name: Fetch SHA-256 verified OCR models
-        run: cargo xtask fetch-models
+        run: cargo run --locked -p xtask -- fetch-models
       - name: Build release binaries
         run: |
           cargo build --release --locked --target ${{ matrix.target }} -p kakusu-cli
@@ -102,21 +100,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          STAGE="kakusu-${{ github.ref_name }}-${{ matrix.target }}"
+          STAGE="kakusu-${ARCHIVE_VERSION}-${{ matrix.target }}"
           mkdir -p "$STAGE"
           cp "target/${{ matrix.target }}/release/kakusu" "$STAGE/"
           cp "target/${{ matrix.target }}/release/kakusu-app" "$STAGE/"
           if [ "${{ runner.os }}" = "macOS" ]; then
-            cargo xtask bundle-macos --bin "target/${{ matrix.target }}/release/kakusu-app" --out "$STAGE/Kakusu.app"
+            cargo run --locked -p xtask -- bundle-macos --bin "target/${{ matrix.target }}/release/kakusu-app" --out "$STAGE/Kakusu.app"
           fi
           cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
           if [ "${{ runner.os }}" = "macOS" ]; then
             DMG_STAGE="dmg-stage-${{ matrix.target }}"
-            DMG_NAME="Kakusu-${{ github.ref_name }}-${{ matrix.target }}.dmg"
+            DMG_NAME="Kakusu-${ARCHIVE_VERSION}-${{ matrix.target }}.dmg"
             rm -rf "$DMG_STAGE" "$DMG_NAME"
             mkdir -p "$DMG_STAGE"
+            codesign --verify --strict "$STAGE/Kakusu.app"
             cp -R "$STAGE/Kakusu.app" "$DMG_STAGE/"
             ln -s /Applications "$DMG_STAGE/Applications"
             hdiutil create \
@@ -131,8 +130,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $stage = "kakusu-${{ github.ref_name }}-${{ matrix.target }}"
-          $standaloneExe = "Kakusu-${{ github.ref_name }}-${{ matrix.target }}.exe"
+          $stage = "kakusu-${env:ARCHIVE_VERSION}-${{ matrix.target }}"
+          $standaloneExe = "Kakusu-${env:ARCHIVE_VERSION}-${{ matrix.target }}.exe"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/kakusu.exe" "$stage/"
           Copy-Item "target/${{ matrix.target }}/release/kakusu-app.exe" "$stage/"
@@ -147,6 +146,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
+          if-no-files-found: error
           path: |
             kakusu-*.tar.gz*
             kakusu-*.zip*
@@ -154,6 +154,8 @@ jobs:
             Kakusu-*.exe*
 
   publish-release:
+    permissions:
+      contents: write
     name: Publish GitHub Release
     needs: build-release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -165,8 +167,14 @@ jobs:
           merge-multiple: true
       - name: Combine SHA-256 checksums
         run: |
-          LC_ALL=C cat dist/*.sha256 | tr -d '\r' | sort -k2 > dist/SHA256SUMS.txt
-          rm -f dist/*.sha256
+          set -euo pipefail
+          cd dist
+          cat ./*.sha256 | tr -d '\r' | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          # Four archives, two DMGs and the standalone Windows executable.
+          test "$(wc -l < SHA256SUMS.txt)" -eq 7
+          test "$(awk '{print $2}' SHA256SUMS.txt | sort -u | wc -l)" -eq 7
+          sha256sum --strict --check SHA256SUMS.txt
+          rm -f ./*.sha256
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true

@@ -195,6 +195,7 @@ fn bundle_macos(extra_args: &[String]) -> Result<()> {
         Some(path) => root.join(path),
         None => root.join("target/Kakusu.app"),
     };
+    validate_bundle_destination(&app_dir)?;
     let parent_dir = app_dir
         .parent()
         .context("macOS bundle output path must have a parent directory")?;
@@ -206,7 +207,7 @@ fn bundle_macos(extra_args: &[String]) -> Result<()> {
     // Stage into a sibling directory so an existing signed Mach-O binary is never
     // overwritten in-place (Apple Silicon caches code-signature blobs per inode).
     let stage_dir = parent_dir.join(format!(".{bundle_name}.{}.tmp", std::process::id()));
-    let _ = fs::remove_dir_all(&stage_dir);
+    fs::create_dir(&stage_dir).context("creating private bundle staging directory")?;
 
     let bundle_result = stage_macos_bundle(&root, &bin_src, &stage_dir, &app_dir);
     if bundle_result.is_err() {
@@ -280,6 +281,23 @@ fn resolve_macos_binary(
     Ok(root.join("target").join(profile_dir).join("kakusu-app"))
 }
 
+// A mistyped --out must never recursively delete an unrelated directory.
+fn validate_bundle_destination(path: &Path) -> Result<()> {
+    if path.is_symlink() || path.extension().is_none_or(|ext| ext != "app") {
+        bail!("bundle output must be a .app directory, not a symbolic link");
+    }
+    if path.try_exists()? {
+        let plist = fs::read_to_string(path.join("Contents/Info.plist"))
+            .context("cannot verify existing Kakusu bundle")?;
+        if !plist.contains("<string>dev.kakusu.app</string>")
+            || !path.join("Contents/MacOS/Kakusu").is_file()
+        {
+            bail!("refusing to replace a non-Kakusu bundle");
+        }
+    }
+    Ok(())
+}
+
 fn stage_macos_bundle(root: &Path, bin_src: &Path, stage_dir: &Path, app_dir: &Path) -> Result<()> {
     let contents_dir = stage_dir.join("Contents");
     let macos_dir = contents_dir.join("MacOS");
@@ -305,17 +323,26 @@ fn stage_macos_bundle(root: &Path, bin_src: &Path, stage_dir: &Path, app_dir: &P
         eprintln!("warning: ad-hoc codesign exited with {status} (continuing)");
     }
 
-    if app_dir.exists() {
-        fs::remove_dir_all(app_dir)
-            .with_context(|| format!("removing previous bundle {}", app_dir.display()))?;
+    validate_bundle_destination(app_dir)?;
+    if !app_dir.try_exists()? {
+        return fs::rename(stage_dir, app_dir).context("installing new Kakusu bundle");
     }
-    fs::rename(stage_dir, app_dir).with_context(|| {
-        format!(
-            "moving staged bundle {} -> {}",
-            stage_dir.display(),
-            app_dir.display()
-        )
-    })
+    // Retain the previous bundle until its replacement is in place.
+    let backup = stage_dir.with_extension("previous");
+    if backup.try_exists()? || backup.is_symlink() {
+        bail!("bundle backup path already exists: {}", backup.display());
+    }
+    fs::rename(app_dir, &backup).context("backing up existing bundle")?;
+    if let Err(error) = fs::rename(stage_dir, app_dir) {
+        fs::rename(&backup, app_dir).with_context(|| {
+            format!(
+                "could not restore previous bundle from {}",
+                backup.display()
+            )
+        })?;
+        return Err(error).context("installing replacement bundle");
+    }
+    fs::remove_dir_all(&backup).context("removing previous Kakusu bundle")
 }
 
 fn write_macos_icns(root: &Path, icns_path: &Path) -> Result<()> {
@@ -559,4 +586,27 @@ fn print_usage() {
     println!("  verify-models  Verify SHA-256 checksums of local models/");
     println!("  bench          Run Criterion benchmarks for kakusu-core");
     println!("  bundle-macos   Build target/Kakusu.app with custom Kakusu.icns icon");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundle_output_must_be_new_or_an_existing_kakusu_app() {
+        let root = env::temp_dir().join(format!("kakusu-bundle-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let app = root.join("Test.app");
+        assert!(validate_bundle_destination(&root).is_err());
+        assert!(validate_bundle_destination(&app).is_ok());
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        assert!(validate_bundle_destination(&app).is_err());
+        fs::write(app.join("Contents/MacOS/Kakusu"), b"stub").unwrap();
+        let plist = app.join("Contents/Info.plist");
+        fs::write(&plist, "<string>other.app</string>").unwrap();
+        assert!(validate_bundle_destination(&app).is_err());
+        write_macos_plist(&plist).unwrap();
+        assert!(validate_bundle_destination(&app).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

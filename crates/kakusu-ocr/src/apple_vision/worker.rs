@@ -99,15 +99,17 @@ impl Worker {
                 if !guard.alive {
                     return Err(unavailable());
                 }
+                let remaining = budget.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    // Pass on a wake-up if our own deadline expired as the slot opened.
+                    if guard.primed && !guard.busy {
+                        cvar.notify_one();
+                    }
+                    return Err(timed_out());
+                }
                 if guard.primed && !guard.busy {
                     guard.busy = true;
                     break;
-                }
-                let Some(remaining) = budget.checked_sub(start.elapsed()) else {
-                    return Err(timed_out());
-                };
-                if remaining.is_zero() {
-                    return Err(timed_out());
                 }
                 let (next, result) = cvar
                     .wait_timeout(guard, remaining)
@@ -143,6 +145,22 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_budget_does_not_dispatch_to_an_idle_worker() {
+        let worker = Worker::start(|| {}).unwrap();
+        let budget = Duration::from_secs(2);
+        let (lock, ready) = &*worker.gate;
+        let (state, _) = ready
+            .wait_timeout_while(lock.lock().unwrap(), budget, |gate| !gate.primed)
+            .unwrap();
+        assert!(state.primed && !state.busy);
+        drop(state);
+        let (sent, ran) = mpsc::channel();
+        assert!(worker.run(Duration::ZERO, move || sent.send(())).is_err());
+        worker.run(budget, || ()).unwrap();
+        assert!(ran.try_recv().is_err());
+    }
 
     #[test]
     fn stalled_startup_never_receives_an_expired_frame() {

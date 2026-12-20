@@ -88,9 +88,10 @@ impl Watch {
     }
 
     fn begin(&mut self, origin: Origin, image: &RgbImage, sequence: Option<u64>) -> Option<Job> {
+        let new_copy = sequence.is_some() && sequence != self.last_sequence;
         self.last_sequence = sequence;
         let key = fingerprint(image);
-        if origin != Origin::Paste && self.last_seen == Some(key) {
+        if origin != Origin::Paste && !new_copy && self.last_seen == Some(key) {
             return None;
         }
         self.last_seen = Some(key);
@@ -140,12 +141,17 @@ fn sequence() -> Option<u64> {
 
 pub(crate) fn arm(cx: &mut App) {
     let before = sequence();
-    let last_seen = read_image(cx, false).ok().as_ref().map(fingerprint);
-    let after = sequence();
+    // A native counter is enough to baseline the clipboard. Avoid decoding
+    // an existing (possibly very large) image just to ignore it.
+    let last_seen = if before.is_none() {
+        read_image(cx, false).ok().as_ref().map(fingerprint)
+    } else {
+        None
+    };
     let watch = &mut cx.global_mut::<KakusuRuntime>().watch;
     watch.invalidate();
     watch.last_seen = last_seen;
-    watch.last_sequence = if before == after { before } else { None };
+    watch.last_sequence = before;
 }
 
 pub(crate) fn read_for_scan(cx: &mut App, origin: Origin) -> Option<(RgbImage, Job)> {
@@ -370,6 +376,17 @@ mod tests {
             watch.invalidate();
             assert!(!watch.valid(job, true, true, window));
         }
+    }
+
+    #[test]
+    fn identical_pixels_with_a_new_sequence_replace_an_inflight_job() {
+        let mut watch = Watch::default();
+        let image = RgbImage::new(4, 4);
+        let first = watch.begin(Origin::Watch, &image, Some(10)).unwrap();
+        assert!(watch.begin(Origin::Watch, &image, Some(10)).is_none());
+        let next = watch.begin(Origin::Watch, &image, Some(11)).unwrap();
+        assert!(!watch.valid(first, true, false, true));
+        assert!(watch.valid(next, true, false, true));
     }
 
     #[test]

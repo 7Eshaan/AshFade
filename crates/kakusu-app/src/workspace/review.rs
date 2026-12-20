@@ -20,6 +20,7 @@ enum Check {
     Idle,
     Running,
     Results(Vec<CheckItem>, usize),
+    Edited,
     Failed,
 }
 
@@ -54,9 +55,12 @@ fn review_items(source: &[Detection], matches: Vec<Detection>) -> Vec<CheckItem>
             1,
             1,
         );
-        if !items[..png_count].iter().any(|item| {
+        if let Some(item) = items[..png_count].iter_mut().find(|item| {
             item.detection.kind == d.kind && edits::contains(item.detection.rect, center)
         }) {
+            // OCR boxes can shift on a second pass. Add box must cover both extents.
+            item.detection.rect = item.detection.rect.union(d.rect);
+        } else {
             items.push(CheckItem {
                 detection: d.clone(),
                 skipped: Some(index),
@@ -94,6 +98,21 @@ impl Review {
             Err(_) => Check::Failed,
         };
         true
+    }
+
+    fn resolve_current(&mut self) -> Option<BBox> {
+        let Check::Results(items, idx) = &mut self.check else {
+            return None;
+        };
+        items.get(*idx)?;
+        items.remove(*idx);
+        if items.is_empty() {
+            // Resolving the last item does not constitute a clean recheck.
+            self.check = Check::Edited;
+            return None;
+        }
+        *idx = (*idx).min(items.len() - 1);
+        Some(items[*idx].detection.rect)
     }
 
     pub(super) fn residual(&self) -> Option<&CheckItem> {
@@ -262,19 +281,7 @@ impl KakusuWorkspace {
                         s.add_manual(item.detection.rect);
                     }
                     // Keep remaining check results intact instead of wiping items 2..N.
-                    let next_rect = if let Check::Results(items, idx) = &mut self.review.check {
-                        if *idx < items.len() {
-                            items.remove(*idx);
-                        }
-                        if items.is_empty() {
-                            None
-                        } else {
-                            *idx = (*idx).min(items.len() - 1);
-                            Some(items[*idx].detection.rect)
-                        }
-                    } else {
-                        None
-                    };
+                    let next_rect = self.review.resolve_current();
                     self.rebuild_redacted_preview_preserving_review(window, cx);
                     if let Some(rect) = next_rect {
                         self.focus_finding(rect, window, cx);
@@ -335,6 +342,7 @@ impl KakusuWorkspace {
     fn review_title(&self, s: &LoadedImage, selected: Option<&Detection>) -> String {
         match &self.review.check {
             Check::Running => "Checking rendered PNG…".to_owned(),
+            Check::Edited => "Image edited · Press V to check again".into(),
             Check::Failed => "PNG check failed · Review manually".into(),
             Check::Results(items, _) if items.is_empty() => {
                 "No matches on recheck · OCR can miss text".into()
@@ -780,6 +788,26 @@ mod tests {
     }
 
     #[test]
+    fn resolving_last_item_requires_a_new_check_before_reporting_no_matches() {
+        let mut review = Review {
+            check: Check::Running,
+            ..Review::default()
+        };
+        let items = review_items(
+            &[],
+            vec![
+                finding(Confidence::High, 0, 0),
+                finding(Confidence::High, 20, 0),
+            ],
+        );
+        assert!(review.complete(review.revision, Ok(items)));
+        assert!(review.resolve_current().is_some());
+        assert!(review.resolve_current().is_none());
+        assert!(matches!(review.check, Check::Edited));
+        assert!(review.active());
+    }
+
+    #[test]
     fn failed_recheck_is_distinct_from_no_matches() {
         let mut review = Review {
             check: Check::Running,
@@ -802,7 +830,9 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].skipped, Some(0));
         let found = finding(Confidence::Medium, 11, 21);
+        let full = found.rect.union(skipped.rect);
         let items = review_items(&source, vec![found]);
+        assert_eq!(items[0].detection.rect, full);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].skipped, None);
         let covered = Detection {

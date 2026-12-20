@@ -702,9 +702,6 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
                     runtime.config.save();
                     runtime.config.auto_watch
                 };
-                if watched {
-                    clipboard::arm(cx);
-                }
                 sync_auto_watch_task(cx);
                 let runtime = cx.global::<KakusuRuntime>();
                 if runtime.headless_scanning {
@@ -729,6 +726,8 @@ pub(crate) fn sync_auto_watch_task(cx: &mut App) {
     if cx.global::<KakusuRuntime>().auto_watch_task.is_some() {
         return;
     }
+    // Baseline once, including when the preference was saved on a prior launch.
+    clipboard::arm(cx);
     let task = cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
@@ -740,15 +739,9 @@ pub(crate) fn sync_auto_watch_task(cx: &mut App) {
                     return false;
                 }
                 if let Some(handle) = runtime.active_window {
-                    if let Some((rgb, job)) = clipboard::read_for_scan(cx, clipboard::Origin::Watch)
-                    {
-                        let mut payload = Some((rgb, job));
-                        let _ = handle.update(cx, |view, window, cx| {
-                            if let Some((rgb, job)) = payload.take() {
-                                view.handle_auto_watch_image(rgb, job, window, cx);
-                            }
-                        });
-                    }
+                    let _ = handle.update(cx, |view, window, cx| {
+                        view.poll_auto_watch(window, cx);
+                    });
                     return true;
                 }
                 if runtime.headless_scanning {
@@ -794,8 +787,13 @@ fn schedule_idle_model_reaper(cx: &mut App) {
         cx.update(|cx| {
             let runtime = cx.global_mut::<KakusuRuntime>();
             runtime.reaper_task = None;
-            if runtime.active_window.is_none() && !runtime.headless_scanning {
-                runtime.engine.unload_if_idle(IDLE_MODEL_UNLOAD_AFTER);
+            if runtime.active_window.is_none()
+                && !runtime.headless_scanning
+                && !runtime.engine.unload_if_idle(IDLE_MODEL_UNLOAD_AFTER)
+            {
+                // A cancelled foreground scan can release the backend after
+                // close, moving last_used beyond the original timer's start.
+                schedule_idle_model_reaper(cx);
             }
         });
     });

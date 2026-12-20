@@ -360,3 +360,105 @@ fn invalid_regex_never_echoes_the_pattern_or_rule_name() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("fakePrivate"));
 }
+
+#[test]
+fn batch_never_writes_into_its_own_inputs() {
+    let root = std::env::temp_dir().join(format!("kakusu-alias-{}", std::process::id()));
+    let input = root.join("screens");
+    fs::create_dir_all(&input).unwrap();
+    let original = input.join("shot.png");
+    fs::copy(fixture_path(), &original).unwrap();
+    // Writing to a parent is safe until another job maps back onto an input.
+    let output = Command::new(kakusu_bin())
+        .arg(&input)
+        .arg("-o")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let nested = input.join("screens");
+    fs::create_dir(&nested).unwrap();
+    fs::copy(fixture_path(), nested.join("shot.png")).unwrap();
+    for dest in [&root, &input] {
+        let output = Command::new(kakusu_bin())
+            .arg(&input)
+            .arg("-o")
+            .arg(dest)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("batch output"));
+    }
+    #[cfg(unix)]
+    {
+        let dest = root.join("shared");
+        fs::create_dir(&dest).unwrap();
+        fs::hard_link(&original, dest.join("shot.png")).unwrap();
+        let output = Command::new(kakusu_bin())
+            .arg(&input)
+            .arg("-o")
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("hard links"));
+        let external = dest.join("alias.png");
+        fs::copy(fixture_path(), &external).unwrap();
+        std::os::unix::fs::symlink(&external, input.join("alias.png")).unwrap();
+        fs::remove_file(dest.join("shot.png")).unwrap();
+        let output = Command::new(kakusu_bin())
+            .arg(&input)
+            .arg("-o")
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("overwrite an input"));
+        assert_eq!(
+            fs::read(external).unwrap(),
+            fs::read(fixture_path()).unwrap()
+        );
+    }
+    assert_eq!(
+        fs::read(original).unwrap(),
+        fs::read(fixture_path()).unwrap()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn check_applies_project_rules_and_explicit_domain_exceptions() {
+    let root = std::env::temp_dir().join(format!("kakusu-profile-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join(".kakusu.toml"),
+        r#"
+preset = "minimal"
+[[custom_rules]]
+name = "demo"
+pattern = '(127[.]0[.]0[.]1)'
+capture_group = 1
+[allowlist]
+exact = []
+"#,
+    )
+    .unwrap();
+    let input = fixture_path().with_file_name("safe_settings_fake.png");
+    let output = Command::new(kakusu_bin())
+        .current_dir(&root)
+        .args(["check", "--json"])
+        .arg(input)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["total_detections"], 1);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("127.0.0.1"));
+    let output = Command::new(kakusu_bin())
+        .args(["check", "--no-qr", "--allow-domain", "acme-corp.io"])
+        .arg(fixture_path().with_file_name("twofa_qr_modal_fake.png"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+}

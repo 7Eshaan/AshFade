@@ -167,6 +167,8 @@ kakusu --json in.png
 cat in.png | kakusu - -o - --style pixelate > out.png
 ```
 
+Use a separate batch output directory. Kakusu skips an existing output folder nested inside the input and rejects conflicting output paths before writing.
+
 ### Lint Repo Screenshots in CI / Pre-Commit (`kakusu check`)
 
 Prevent accidental secret leaks in `docs/`, READMEs, and PRs — exits with code **`1`** if any secret is detected:
@@ -222,7 +224,7 @@ On macOS, **Auto** gives Apple Vision up to 2 seconds to recognize an image and 
 | **Session and recovery credentials** | Session values in Cookie and Set-Cookie headers, backup and recovery codes under a matching heading | `Balanced`, `Paranoid` |
 | **PII & Host Identity** | Emails, phone numbers, IPv4/IPv6, MAC addresses, **Luhn-validated** credit cards, **mod-97** IBANs, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>` (username only), terminal `user@hostname` prompts, and **consistent username/hostname propagation** across the entire screenshot | `Balanced`, `Paranoid` |
 | **QR Codes** | Standard dark-on-light and inverted dark-mode QR codes (2FA TOTP `otpauth://`, Wi-Fi credentials, payment URIs, embedded auth links) — decoded payloads are never logged or exposed | All |
-| **Regional packs (opt-in)** | **India** (Aadhaar with **Verhoeff** checksum, PAN, `+91`), **US** (SSA-validated SSN), **EU** (per-country VAT IDs + IBANs) | `Balanced`, `Paranoid` |
+| **Regional packs (opt-in)** | **India** (Aadhaar with **Verhoeff** checksum, PAN, `+91`), **US** (SSA-validated SSN), **EU** (per-country VAT IDs) | `Balanced`, `Paranoid` |
 | **Entropy fallback** | High-entropy unknown tokens (Shannon entropy + length + mixed charset heuristics) | `Paranoid` |
 | **Allowlist (never redacted)** | `127.0.0.1`, `0.0.0.0`, `::1`, `localhost`, `example.com/org/net` + custom user tokens/domains (`--allow`, `--allow-domain`) | All |
 

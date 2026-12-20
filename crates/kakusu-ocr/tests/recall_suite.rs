@@ -296,18 +296,18 @@ fn ocr_shape_summary(ocr: &kakusu_core::OcrOutput) -> String {
                     }
                 }
             }
-            let mut query_keys: Vec<(String, usize)> = Vec::new();
+            let mut query_keys: Vec<(usize, usize)> = Vec::new();
             for w in &line.words {
                 for part in w.text.split(['?', '&']).skip(1) {
                     if let Some((k, v)) = part.split_once('=') {
-                        query_keys.push((k.chars().take(24).collect(), v.chars().count()));
+                        query_keys.push((k.chars().count(), v.chars().count()));
                     }
                 }
             }
             let keys_note = if query_keys.is_empty() {
                 String::new()
             } else {
-                format!(" qkeys={query_keys:?}")
+                format!(" query_lengths={query_keys:?}")
             };
             format!(
                 "(y={} h={} w={} words={} chars={} eq={} amp={} at={} dot={}{})",
@@ -432,4 +432,44 @@ fn recall_apple_vision_all_six_fixtures() {
         .detect(&out.redacted, &config)
         .expect("vision post-redaction check");
     assert_eq!(remaining, Vec::new(), "remaining={remaining:?}");
+}
+
+#[test]
+fn portable_recheck_of_native_sample_exports() {
+    use kakusu_core::{BBox, Confidence, Detection, redact_in_place};
+
+    // Fixed native geometry makes the cross-engine regression portable. The
+    // left edge of the credentials mask clips a slash in the database scheme.
+    let image = image::load_from_memory(include_bytes!("../../../assets/demo/before.png"))
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(image.dimensions(), (980, 440));
+    let boxes = [
+        (SecretKind::ApiKey, BBox::new(235, 126, 240, 38)),
+        (SecretKind::ApiKey, BBox::new(188, 180, 410, 34)),
+        (SecretKind::EnvSecret, BBox::new(303, 230, 193, 35)),
+        (SecretKind::Email, BBox::new(166, 283, 217, 34)),
+        (SecretKind::NetworkAddress, BBox::new(143, 338, 147, 30)),
+    ]
+    .map(|(kind, rect)| Detection {
+        kind,
+        rect,
+        confidence: Confidence::High,
+        reason: String::new(),
+        enabled: true,
+    });
+    let pipeline = Pipeline::with_defaults(OcrsBackend::from_embedded().unwrap(), &[]);
+    for style in [
+        RedactionStyle::Blur,
+        RedactionStyle::Pixelate,
+        RedactionStyle::Solid,
+        RedactionStyle::Label,
+    ] {
+        let mut rendered = image.clone();
+        redact_in_place(&mut rendered, &boxes, style);
+        let (_, remaining) = pipeline
+            .detect(&rendered, &PipelineConfig::default())
+            .unwrap();
+        assert_eq!(remaining, Vec::new(), "{style:?}");
+    }
 }

@@ -60,7 +60,7 @@ pub enum PipelineError {
 }
 
 /// Runs the configured detector stack on an existing OCR result, in image coordinates.
-/// The caller compiles regional and custom rules. Disable both visual-code detectors when
+/// The caller compiles regional and custom rules. Disable QR detection when
 /// reusing cached QR results. The optional visitor receives unambiguous single-line
 /// text values for interactive exceptions. Keep them in memory and out of reports/logs.
 pub fn detect_from_ocr(

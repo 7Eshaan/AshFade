@@ -20,34 +20,43 @@ pub fn detect_qr_codes(image: &RgbImage, padding_px: u32) -> Vec<Detection> {
     }
 
     let pad = padding_px.max(6);
-    let mut found = Vec::new();
-
-    // Compute luminance once linearly (fast bitshift, zero bounds checks) and invert in-place
-    // for the dark-mode pass instead of computing 2x per-pixel `get_pixel` + integer division.
-    let mut luma: Vec<u8> = image
-        .as_raw()
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|&[r, g, b]| ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8) as u8)
-        .collect();
-
-    scan_luma_buffer(&luma, width, height, pad, &mut found);
-    for px in &mut luma {
-        *px = !*px;
-    }
-    scan_luma_buffer(&luma, width, height, pad, &mut found);
-
+    // Each pass writes directly into its own rqrr buffer. No shared mutable
+    // pixels or third full-frame luminance buffer. Always merge normal first.
+    let normal = || scan_polarity(image, pad, 0);
+    let inverted = || scan_polarity(image, pad, 255);
+    let found = if !cfg!(target_family = "wasm") && image.as_raw().len() >= 3 * 256 * 1024 {
+        std::thread::scope(|scope| {
+            let other = std::thread::Builder::new().spawn_scoped(scope, inverted);
+            let mut found = normal();
+            // Thread creation is optional. Never omit the second scan on failure.
+            found.extend(match other {
+                Ok(task) => task
+                    .join()
+                    .unwrap_or_else(|err| std::panic::resume_unwind(err)),
+                Err(_) => inverted(),
+            });
+            found
+        })
+    } else {
+        let mut found = normal();
+        found.extend(inverted());
+        found
+    };
     deduplicate_qr_boxes(found)
 }
 
 const GENERIC_QR_REASON: &str = "QR code (potential auth token or secret)";
 
-fn scan_luma_buffer(luma: &[u8], width: u32, height: u32, pad: u32, out: &mut Vec<Detection>) {
+fn scan_polarity(image: &RgbImage, pad: u32, invert: u8) -> Vec<Detection> {
+    let (width, height) = image.dimensions();
     let w = width as usize;
-    let mut prepared =
-        rqrr::PreparedImage::prepare_from_greyscale(w, height as usize, |x, y| luma[y * w + x]);
-
+    let pixels = image.as_raw().as_chunks::<3>().0;
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, height as usize, |x, y| {
+        let [r, g, b] = pixels[y * w + x];
+        let luma = (u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8;
+        (luma as u8) ^ invert
+    });
+    let mut out = Vec::new();
     for grid in prepared.detect_grids() {
         let Some(rect) = bounds_to_bbox(&grid.bounds, pad, width, height) else {
             continue;
@@ -66,6 +75,7 @@ fn scan_luma_buffer(luma: &[u8], width: u32, height: u32, pad: u32, out: &mut Ve
             enabled: true,
         });
     }
+    out
 }
 
 fn bounds_to_bbox(bounds: &[rqrr::Point; 4], pad: u32, img_w: u32, img_h: u32) -> Option<BBox> {
@@ -112,6 +122,8 @@ fn deduplicate_qr_boxes(mut detections: Vec<Detection>) -> Vec<Detection> {
             if boxes_intersect(merged[idx].rect, det.rect) {
                 let existing = merged.swap_remove(idx);
                 det.rect = existing.rect.union(det.rect);
+                // The enlarged rectangle can now reach an earlier box.
+                idx = 0;
                 if det.reason == GENERIC_QR_REASON && existing.reason != GENERIC_QR_REASON {
                     det.reason = existing.reason;
                 }
@@ -193,7 +205,12 @@ mod tests {
         );
 
         // Verify irreversible redaction destroys the QR code completely across styles.
-        for style in [RedactionStyle::Blur, RedactionStyle::Label] {
+        for style in [
+            RedactionStyle::Blur,
+            RedactionStyle::Pixelate,
+            RedactionStyle::Solid,
+            RedactionStyle::Label,
+        ] {
             let mut redacted = img.clone();
             redact_in_place(&mut redacted, &dets, style);
             let remaining = detect_qr_codes(&redacted, 4);
@@ -212,6 +229,19 @@ mod tests {
         assert_eq!(dets[0].kind, SecretKind::QrCode);
         assert!(dets[0].reason.contains("Wi-Fi"));
         assert!(!dets[0].reason.contains("SuperFakePass99"));
+    }
+
+    #[test]
+    fn large_scan_keeps_both_polarities_in_reading_order() {
+        let mut canvas = RgbImage::from_pixel(1100, 500, Rgb([145; 3]));
+        for (x, dark) in [(0, true), (600, false)] {
+            let qr = render_qr_screenshot("WIFI:T:WPA;S:Demo;P:Fake1234;;", dark);
+            image::imageops::replace(&mut canvas, &qr, x, x / 6);
+        }
+        let found = detect_qr_codes(&canvas, 4);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].rect.right() < 600 && found[1].rect.x > 600);
+        assert!(found.iter().all(|d| d.reason.contains("Wi-Fi")));
     }
 
     #[test]
