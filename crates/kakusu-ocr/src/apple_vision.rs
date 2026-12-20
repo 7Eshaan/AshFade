@@ -282,6 +282,24 @@ fn extract_observation_line(obs: &AnyObject, img_w: u32, img_h: u32) -> Option<T
     })
 }
 
+/// Normalizes 1-to-1 typographical Unicode punctuation emitted by Apple Vision (e.g. en-dashes
+/// for monospace hyphens, smart quotes, fullwidth ASCII delimiters) into ASCII while preserving
+/// exact character count so `char_boxes` alignment remains 1-to-1.
+fn normalize_vision_word(word: &str) -> String {
+    word.chars()
+        .map(|c| match c {
+            '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FF0D}' => '-',
+            '\u{201C}' | '\u{201D}' | '\u{FF02}' => '"',
+            '\u{2018}' | '\u{2019}' | '\u{FF07}' => '\'',
+            '\u{FF20}' => '@',
+            '\u{FF1D}' => '=',
+            '\u{FF1A}' => ':',
+            '\u{FF06}' => '&',
+            _ => c,
+        })
+        .collect()
+}
+
 /// Returns `true` if `word_text` may require exact sub-word character boxes (e.g., `KEY=val`,
 /// `postgres://u:p@host`, JSON `"key":"val"`, `/Users/name/`, query params). Plain prose words
 /// skip O(len) Objective-C `boundingBoxForRange:` calls and use exact proportional slicing if ever
@@ -358,8 +376,9 @@ fn split_words_with_vision_boxes(
         )
         .unwrap_or(fallback_box);
 
+        let normalized = normalize_vision_word(word_text);
         let mut char_boxes = Vec::new();
-        let mut all_chars_ok = char_ranges.len() >= 2 && needs_char_boxes(word_text);
+        let mut all_chars_ok = char_ranges.len() >= 2 && needs_char_boxes(&normalized);
         if all_chars_ok {
             char_boxes.reserve(char_ranges.len());
             // Apple Vision `boundingBoxForRange:` can return token-wide boxes on unspaced URLs
@@ -382,7 +401,7 @@ fn split_words_with_vision_boxes(
         }
 
         words.push(Word {
-            text: word_text.to_owned(),
+            text: normalized,
             bbox: word_bbox,
             char_boxes,
         });

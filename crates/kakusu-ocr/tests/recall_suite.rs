@@ -335,13 +335,25 @@ fn recall_apple_vision_all_six_fixtures() {
     let out = pipeline
         .run(&load_fixture("dashboard_light_fake.png"), &config)
         .expect("vision dashboard scan");
-    assert_eq!(out.detections.len(), 3, "dashboard={:?}", out.detections);
+    assert_eq!(
+        out.detections.len(),
+        3,
+        "dashboard={:?} ocr={}",
+        out.detections,
+        ocr_shape_summary(&out.ocr)
+    );
 
     // 3. Browser URL query params + DevTools headers (4 secrets; localhost allowlisted)
     let out = pipeline
         .run(&load_fixture("browser_url_devtools_fake.png"), &config)
         .expect("vision browser scan");
-    assert_eq!(out.detections.len(), 4, "browser={:?}", out.detections);
+    assert_eq!(
+        out.detections.len(),
+        4,
+        "browser={:?} ocr={}",
+        out.detections,
+        ocr_shape_summary(&out.ocr)
+    );
 
     // 4. Curl CLI + identity consistency (Apple Vision reads even muted-grey `whoami: jdoe`!)
     let out = pipeline
@@ -357,24 +369,43 @@ fn recall_apple_vision_all_six_fixtures() {
         .iter()
         .filter(|d| d.kind == SecretKind::HostPath)
         .count();
-    assert_eq!(env_count, 2, "curl env={:?}", out.detections);
+    assert_eq!(
+        env_count,
+        2,
+        "curl env={:?} ocr={}",
+        out.detections,
+        ocr_shape_summary(&out.ocr)
+    );
     assert!(
         host_count >= 4,
-        "expected Apple Vision to catch prompt + path + both consistent `jdoe` & `prod-bastion-07` (>= 4 HostPath), got {:?}",
-        out.detections
+        "expected Apple Vision to catch prompt + path + both consistent `jdoe` & `prod-bastion-07` (>= 4 HostPath), got {:?} ocr={}",
+        out.detections,
+        ocr_shape_summary(&out.ocr)
     );
 
     // 5. Modern AI/SaaS JSON keys (4 secrets; dev@example.com allowlisted)
     let out = pipeline
         .run(&load_fixture("modern_keys_json_fake.png"), &config)
         .expect("vision modern keys scan");
-    assert_eq!(out.detections.len(), 4, "modern={:?}", out.detections);
+    assert_eq!(
+        out.detections.len(),
+        4,
+        "modern={:?} ocr={}",
+        out.detections,
+        ocr_shape_summary(&out.ocr)
+    );
 
     // 6. 2FA QR modal + email + post-redaction clean re-scan
     let out = pipeline
         .run(&load_fixture("twofa_qr_modal_fake.png"), &config)
         .expect("vision 2fa scan");
-    assert_eq!(out.detections.len(), 2, "twofa={:?}", out.detections);
+    assert_eq!(
+        out.detections.len(),
+        2,
+        "twofa={:?} ocr={}",
+        out.detections,
+        ocr_shape_summary(&out.ocr)
+    );
     let (_ocr2, remaining) = pipeline
         .detect(&out.redacted, &config)
         .expect("vision post-redaction check");

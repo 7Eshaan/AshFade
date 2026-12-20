@@ -32,10 +32,10 @@ static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Matches secret query parameters in browser URLs, curl commands, and `DevTools` logs
 /// (e.g., `?api_key=...`, `&access_token=...`, `&X-Amz-Signature=...`).
-/// Captures group 1: parameter name, group 2: parameter value only.
+/// Captures group 1 or 2: parameter name, group 3: parameter value only.
 static URL_QUERY_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)[?&](api[_-]?key|apikey|access[_-]?token|auth[_-]?token|auth|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential|key)=([^&#\s"'<>]{6,})"#,
+        r#"(?i)(?:[?&][ \t]*(api[_-]?key|apikey|access[_-]?token|auth[_-]?token|auth|token|secret|client[_-]?secret|password|passwd|sig|signature|x[-–—_]amz[-–—_]signature|x[-–—_]amz[-–—_]security[-–—_]token|x[-–—_]amz[-–—_]credential|key)|(?:^|[\s?&])(x[-–—_]amz[-–—_]signature|x[-–—_]amz[-–—_]security[-–—_]token|x[-–—_]amz[-–—_]credential))[ \t]*=[ \t]*([^&#\s"'<>]{6,})"#,
     )
     .expect("valid URL query secret regex")
 });
@@ -226,10 +226,12 @@ impl Detector for ContextDetector {
             }
         }
 
-        if text.contains('=') && text.contains(['?', '&']) {
+        if text.contains('=') {
             for caps in URL_QUERY_SECRET_REGEX.captures_iter(text) {
-                let Some(param) = caps.get(1) else { continue };
-                let Some(val) = caps.get(2) else { continue };
+                let Some(param) = caps.get(1).or_else(|| caps.get(2)) else {
+                    continue;
+                };
+                let Some(val) = caps.get(3) else { continue };
                 let val_str = val.as_str();
                 if is_placeholder_value(val_str) || val_str.starts_with('$') {
                     continue;
@@ -343,6 +345,11 @@ mod tests {
         let m = det.detect(url, Preset::Balanced);
         let slices: Vec<&str> = m.iter().map(|x| &url[x.span.clone()]).collect();
         assert_eq!(slices, vec!["fake_query_key_9988", "deadbeef0123456789"]);
+
+        let ocr_url = "https://api.acme-cloud.dev/v2/export?api_key=fake_url_secret_8842 X–Amz–Signature=deadbeef99887766";
+        let m_ocr = det.detect(ocr_url, Preset::Balanced);
+        let ocr_vals: Vec<&str> = m_ocr.iter().map(|x| &ocr_url[x.span.clone()]).collect();
+        assert_eq!(ocr_vals, vec!["fake_url_secret_8842", "deadbeef99887766"]);
 
         let curl = "curl -u admin:fakePass42 --token cli_secret_tok_7788 https://internal.dev";
         let m = det.detect(curl, Preset::Balanced);
