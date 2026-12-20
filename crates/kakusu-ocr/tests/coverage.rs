@@ -151,11 +151,6 @@ const CORPUS: &[Sample] = &[
         keep: &[(26, 128, 145, 146)],
     },
     Sample {
-        file: "barcode_fake.png",
-        sensitive: &[(40, 20, 230, 92)],
-        keep: &[(0, 0, 30, 112), (240, 0, 270, 112)],
-    },
-    Sample {
         file: "safe_settings_fake.png",
         sensitive: &[],
         keep: &[(0, 0, 850, 410)],
@@ -198,13 +193,12 @@ fn coverage_requires_every_pixel_and_allows_multiple_boxes() {
 // Use common expected kinds so both engines must classify the new fixtures
 // consistently even when their transcription or box geometry differs.
 fn expected_kinds(file: &str) -> Option<&'static [SecretKind]> {
-    use SecretKind::{Barcode, Email, EnvSecret, Token};
+    use SecretKind::{Email, EnvSecret, Token};
     match file {
         "auth_context_fake.png" => Some(&[Token, Token, Token]),
         "recovery_fake.png" => Some(&[Token, Token]),
         "wrapped_config_fake.png" => Some(&[EnvSecret, EnvSecret, EnvSecret]),
         "faint_text_fake.png" => Some(&[EnvSecret, Email]),
-        "barcode_fake.png" => Some(&[Barcode]),
         _ => None,
     }
 }
@@ -217,10 +211,7 @@ fn evaluate(backend: impl OcrBackend) {
     backend.recognize(&image::RgbImage::new(64, 32)).unwrap();
     eprintln!("{name}: blank OCR warm-up {:.1?}", start.elapsed());
     let pipeline = Pipeline::with_defaults(backend, &[]);
-    let config = PipelineConfig {
-        detect_barcodes: true,
-        ..PipelineConfig::default()
-    };
+    let config = PipelineConfig::default();
     let mut times = Vec::new();
     let mut expected = 0;
     let mut missed = 0;

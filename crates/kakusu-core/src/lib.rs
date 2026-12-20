@@ -1,4 +1,4 @@
-//! Pure, offline, WASM-friendly core engine for **Kakusu** (隠す).
+//! Pure, offline, WASM-friendly core engine for **Kakusu**.
 //!
 //! This crate intentionally performs no filesystem, clipboard, UI, or network I/O
 //! and forbids all `unsafe` code. Every pipeline stage is pure and deterministic:
@@ -18,7 +18,7 @@ pub mod redact;
 
 pub use detect::{
     Allowlist, Confidence, CustomRule, CustomRuleError, CustomRulesDetector, Detection, Detector,
-    Preset, Region, SecretKind, TextMatch, default_detectors, detect_barcodes, detect_qr_codes,
+    Preset, Region, SecretKind, TextMatch, default_detectors, detect_qr_codes,
     detectors_with_custom,
 };
 pub use ocr::{BBox, OcrBackend, OcrError, OcrOutput, TextLine, Word};

@@ -15,14 +15,15 @@ use crate::detect::{Confidence, Detector, Preset, SecretKind, TextMatch};
 
 /// Matches `/Users/<name>/...`, `/home/<name>/...`, or `C:\Users\<name>\...`.
 static HOME_USER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:/(?:Users|home)/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]{4,32})(?:[/\\]|\s|$)")
+    Regex::new(r#"(?i)(?:/(?:Users|home)/|[A-Za-z]:[/\\]Users[/\\])([A-Za-z0-9._-]{4,32})(?:[/\\"'\s,;)]|$)"#)
         .expect("valid home path regex")
 });
 
-/// Matches shell prompt `<user>@<hostname>:` / `$` / `~` / `%` / `#` (excluding emails with `.tld`).
+/// Matches shell prompt `<user>@<hostname>:~` / `:/` / `$` / `%` / `#` (excluding package specs
+/// like `react@latest` and emails with `.tld`).
 static PROMPT_PAIR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)(?:^|\s)([a-z_][a-z0-9._-]{1,31})@([a-zA-Z0-9][a-zA-Z0-9-]{1,62})(?:[:~\s$#%])",
+        r"(?m)(?:^|[ \t])([a-z_][a-z0-9._-]{1,31})@([a-zA-Z0-9][a-zA-Z0-9-]{1,62})(?::(?:~|/|\S*[$#%])|[ \t]*[$#%]|[ \t]+~)",
     )
     .expect("valid prompt identity regex")
 });
@@ -92,7 +93,7 @@ impl Detector for IdentityConsistencyDetector {
                     && user
                         .bytes()
                         .zip(value.as_str().bytes())
-                        .filter(|(a, b)| a != b)
+                        .filter(|(a, b)| !a.eq_ignore_ascii_case(b))
                         .count()
                         == 1
             }) {
@@ -182,7 +183,17 @@ fn is_personal_identity(token: &str) -> bool {
             | "staging"
             | "devel"
             | "work"
-    )
+            | "latest"
+            | "next"
+            | "beta"
+            | "alpha"
+            | "nightly"
+            | "stable"
+            | "canary"
+            | "sha256"
+            | "path"
+            | "redacted"
+    ) && !lower.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn find_whole_tokens(text: &str, needle: &str, reason: &str, out: &mut Vec<TextMatch>) {
@@ -208,9 +219,13 @@ fn find_whole_tokens(text: &str, needle: &str, reason: &str, out: &mut Vec<TextM
                 confidence: Confidence::Medium,
                 reason: reason.into(),
             });
+            offset = end;
+        } else {
+            offset = start + 1;
+            while offset < text.len() && !text.is_char_boundary(offset) {
+                offset += 1;
+            }
         }
-
-        offset = start + needle_len;
     }
 }
 
@@ -271,5 +286,8 @@ unrelated: myjdoefile
 
         let personal = "jdoe@prod-bastion-07:~$ whoami\njdoe";
         assert_eq!(det.detect(personal, Preset::Minimal), Vec::new());
+
+        let packages = "npm install react@latest vite@beta node@20\nusing react on latest build";
+        assert_eq!(det.detect(packages, Preset::Balanced), Vec::new());
     }
 }

@@ -49,7 +49,9 @@ jobs:
       - name: Fetch pinned OCR models (SHA-256 verified)
         run: cargo xtask fetch-models
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build Linux binaries
+        run: cargo build --locked -p kakusu-cli -p kakusu-app
       - name: Test workspace
         run: cargo test --locked --workspace -- --show-output
 
@@ -78,13 +80,11 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
   build-matrix:
-    name: Build (${{ matrix.os }})
+    name: Build & Test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            extra_args: ""
           - os: macos-latest
             # GitHub macOS runners include Xcode; verify precompiled Metal shaders too
             extra_args: "--no-default-features"
@@ -94,44 +94,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux GPUI system libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libasound2-dev \
-            libclang-dev \
-            libdrm-dev \
-            libegl-dev \
-            libfontconfig1-dev \
-            libgbm-dev \
-            libpipewire-0.3-dev \
-            libvulkan-dev \
-            libwayland-dev \
-            libx11-dev \
-            libx11-xcb-dev \
-            libxcb1-dev \
-            libxcb-randr0-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-shm0-dev \
-            libxcb-xfixes0-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
       - name: Fetch pinned OCR models (SHA-256 verified)
         run: cargo xtask fetch-models
+      - name: Clippy (macOS, precompiled Metal shaders)
+        if: runner.os == 'macOS'
+        run: |
+          cargo clippy --locked --workspace --exclude kakusu-app --all-targets -- -D warnings
+          cargo clippy --locked -p kakusu-app --no-default-features --all-targets -- -D warnings
+      - name: Clippy (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build CLI & core
         run: cargo build --locked -p kakusu-cli -p kakusu-core -p kakusu-ocr
       - name: Build GPUI app
         run: cargo build --locked -p kakusu-app ${{ matrix.extra_args }}
-      - name: Live Shield and Agent Shield without screen permissions
-        if: runner.os == 'macOS'
-        run: |
-          cargo test --locked -p kakusu-live
-          cargo test --locked -p kakusu-app --no-default-features -- live:: blackout_dominates bad_or_interrupted
-          cargo test --locked -p kakusu-cli -- protocol_requires capture_requires agent_rejects
       - name: Apple Vision recall and pixel coverage
         if: runner.os == 'macOS'
         run: |
@@ -146,7 +125,6 @@ jobs:
         continue-on-error: true
         run: cargo test --locked -p kakusu-ocr --test coverage native_windows_coverage -- --ignored --nocapture
       - name: CLI and desktop detection parity
-        if: runner.os != 'Linux'
         run: |
           cargo test --locked -p kakusu-cli --test cli_e2e
           cargo test --locked -p kakusu-app ${{ matrix.extra_args }}

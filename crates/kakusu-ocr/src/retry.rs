@@ -3,8 +3,8 @@ use super::{OcrsBackend, is_dark_mode_image};
 use image::RgbImage;
 use kakusu_core::{BBox, OcrOutput, Word};
 
-/// Stretch a genuinely narrow range, avoiding amplification of blank-frame noise.
-/// Exit as soon as normal contrast is observed, before allocating a second image.
+/// Stretch a genuinely narrow contrast range using a single-pass 256-byte LUT, avoiding
+/// amplification of blank-frame noise. Exits early as soon as normal contrast is observed.
 pub(super) fn stretch(image: &RgbImage) -> Option<RgbImage> {
     let (mut lo, mut hi) = (255u8, 0u8);
     for &v in image.as_raw() {
@@ -18,21 +18,27 @@ pub(super) fn stretch(image: &RgbImage) -> Option<RgbImage> {
     if range < 8 {
         return None;
     }
-    let mut result = image.clone();
-    for v in result.as_mut() {
-        *v = (u16::from(*v - lo) * 255 / u16::from(range)) as u8;
+    let mut lut = [0u8; 256];
+    for (idx, entry) in lut.iter_mut().enumerate() {
+        let v = (idx as u8).saturating_sub(lo);
+        *entry = (u16::from(v) * 255 / u16::from(range)).min(255) as u8;
     }
-    Some(result)
+    let stretched: Vec<u8> = image
+        .as_raw()
+        .iter()
+        .map(|&v| lut[usize::from(v)])
+        .collect();
+    RgbImage::from_raw(image.width(), image.height(), stretched)
 }
 
-fn uncertain(text: &str) -> bool {
+pub(super) fn uncertain(text: &str) -> bool {
     text.is_ascii()
         && text.len() >= 6
         && !text.contains("://")
         && text
             .as_bytes()
             .windows(3)
-            .any(|s| s[1] == b'?' && (s[0].is_ascii_alphanumeric() || s[2].is_ascii_alphanumeric()))
+            .any(|s| s[1] == b'?' && s[0].is_ascii_alphanumeric() && s[2].is_ascii_alphanumeric())
 }
 
 fn repair(word: &mut Word, other: &Word, area: BBox) -> bool {

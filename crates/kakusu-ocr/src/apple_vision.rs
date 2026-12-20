@@ -2,9 +2,10 @@
 //!
 //! Runs directly on the Apple Neural Engine via `Vision.framework` with:
 //! - Zero additional binary size and zero network access
+//! - Zero-PNG direct `CGImage` ingestion (`initWithCGImage:options:`)
 //! - `VNRequestTextRecognitionLevelAccurate` + `usesLanguageCorrection = false`
 //!   (so API keys, `.env` values, and random tokens are transcribed literally)
-//! - Exact sub-word per-character bounding boxes via `boundingBoxForRange:error:`
+//! - Selective sub-word per-character bounding boxes via `boundingBoxForRange:error:`
 //! - Automatic co-linear line merging for side-by-side headers and JSON columns
 
 #![allow(unsafe_code)]
@@ -16,14 +17,16 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use worker::Worker;
 
-use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder, RgbImage};
+use image::RgbImage;
 use kakusu_core::{BBox, OcrBackend, OcrError, OcrOutput, TextLine, Word};
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2_core_foundation::CGRect;
-use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSRange, NSString};
+use objc2_core_foundation::{CFData, CFRetained, CGRect};
+use objc2_core_graphics::{
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSRange, NSString};
 
 use crate::merge_colinear_lines;
 
@@ -32,6 +35,12 @@ unsafe extern "C" {}
 
 /// `VNRequestTextRecognitionLevelAccurate = 0`.
 const VN_RECOGNITION_LEVEL_ACCURATE: isize = 0;
+
+/// Budget allowed for cold first-time ANE AOT model compilation on an uncached executable.
+const COLD_START_BUDGET: Duration = Duration::from_secs(30);
+
+/// Strict budget for warm Vision calls.
+const WARM_BUDGET: Duration = Duration::from_secs(5);
 
 /// Native macOS Apple Vision OCR backend powered by `VNRecognizeTextRequest`.
 ///
@@ -65,14 +74,17 @@ fn shared_worker() -> Result<&'static Worker, OcrError> {
         .get_or_init(|| {
             Worker::start(|| {
                 let start = Instant::now();
-                // Warm-up is best-effort. A failure here does not replace a real scan.
-                if let Ok(png) = encode_frame(&RgbImage::new(64, 32))
-                    && run_vision_request(png, 64, 32).is_ok()
-                {
-                    tracing::info!(
+                let blank = RgbImage::new(64, 32);
+                match run_vision_request(blank) {
+                    Ok(_) => tracing::info!(
                         elapsed_ms = start.elapsed().as_millis(),
                         "warmed native Apple Vision OCR engine"
-                    );
+                    ),
+                    Err(err) => tracing::warn!(
+                        elapsed_ms = start.elapsed().as_millis(),
+                        %err,
+                        "Apple Vision warm-up failed"
+                    ),
                 }
             })
         })
@@ -96,11 +108,12 @@ impl AppleVisionBackend {
         if image.width() == 0 || image.height() == 0 {
             return Ok(OcrOutput::default());
         }
+        let started = Instant::now();
         let worker = shared_worker()?;
         crate::recognize_content(image, |frame| {
-            let (width, height) = frame.dimensions();
-            let png = encode_frame(frame)?;
-            worker.run(budget, move || run_vision_request(png, width, height))?
+            let owned = frame.clone();
+            let remaining = budget.saturating_sub(started.elapsed());
+            worker.run(remaining, move || run_vision_request(owned))?
         })
     }
 }
@@ -111,28 +124,61 @@ impl OcrBackend for AppleVisionBackend {
     }
 
     fn recognize(&self, image: &RgbImage) -> Result<OcrOutput, OcrError> {
-        self.recognize_with_timeout(image, Duration::from_secs(5))
+        let budget = if shared_worker().is_ok_and(Worker::is_primed) {
+            WARM_BUDGET
+        } else {
+            COLD_START_BUDGET
+        };
+        self.recognize_with_timeout(image, budget)
     }
 }
 
-fn encode_frame(image: &RgbImage) -> Result<Vec<u8>, OcrError> {
+/// Builds a CoreGraphics `CGImage` directly from RGB8 pixels (zero PNG encoding/decoding).
+fn rgb_to_cg_image(image: &RgbImage) -> Result<CFRetained<CGImage>, OcrError> {
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    // Pack into 32-bpp RGBX8 (`NoneSkipLast`) which CoreGraphics/Metal/Vision ingest natively
+    // without an internal 24->32bpp repack pass.
+    let mut rgbx = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
+    for &[r, g, b] in image.as_raw().as_chunks::<3>().0 {
+        rgbx.extend_from_slice(&[r, g, b, 255]);
+    }
+    let cf_data = CFData::from_bytes(&rgbx);
+    drop(rgbx);
+
+    let provider = CGDataProvider::with_cf_data(Some(&cf_data))
+        .ok_or_else(|| OcrError::Backend("failed to create CGDataProvider for Vision".into()))?;
+    let color_space = CGColorSpace::new_device_rgb()
+        .ok_or_else(|| OcrError::Backend("failed to create RGB CGColorSpace for Vision".into()))?;
+    let bitmap_info = CGBitmapInfo(CGImageAlphaInfo::NoneSkipLast.0);
+
+    // SAFETY: `provider` holds `cf_data` of length `width * height * 4` matching `bytes_per_row`.
+    unsafe {
+        CGImage::new(
+            width,
+            height,
+            8,
+            32,
+            width * 4,
+            Some(&color_space),
+            bitmap_info,
+            Some(&provider),
+            ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+    .ok_or_else(|| OcrError::Backend("failed to create CGImage for Vision".into()))
+}
+
+fn run_vision_request(image: RgbImage) -> Result<OcrOutput, OcrError> {
     let (width, height) = image.dimensions();
-    let mut png = Vec::with_capacity(width as usize * height as usize);
-    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::NoFilter)
-        .write_image(image.as_raw(), width, height, ExtendedColorType::Rgb8)
-        .map_err(|err| OcrError::Backend(format!("encoding frame for Apple Vision: {err}")))?;
-    Ok(png)
+    let cg_image = rgb_to_cg_image(&image)?;
+    drop(image);
+    autoreleasepool(|_| perform_request(&cg_image, width, height))
 }
 
-fn run_vision_request(png: Vec<u8>, width: u32, height: u32) -> Result<OcrOutput, OcrError> {
-    autoreleasepool(|_| {
-        let data = NSData::with_bytes(&png);
-        drop(png);
-        perform_request(&data, width, height)
-    })
-}
-
-fn perform_request(ns_data: &NSData, img_w: u32, img_h: u32) -> Result<OcrOutput, OcrError> {
+fn perform_request(cg_image: &CGImage, img_w: u32, img_h: u32) -> Result<OcrOutput, OcrError> {
     let req_cls = AnyClass::get(c"VNRecognizeTextRequest")
         .ok_or_else(|| OcrError::Backend("VNRecognizeTextRequest class not found".into()))?;
     let handler_cls = AnyClass::get(c"VNImageRequestHandler")
@@ -148,11 +194,15 @@ fn perform_request(ns_data: &NSData, img_w: u32, img_h: u32) -> Result<OcrOutput
         let _: () = msg_send![&*request, setUsesLanguageCorrection: Bool::NO];
     }
 
-    // SAFETY: `alloc` + `initWithData:options:` returns a +1 retained `VNImageRequestHandler`.
-    let handler: Retained<AnyObject> = unsafe {
+    // SAFETY: `alloc` + `initWithCGImage:options:` returns a nullable +1 retained handler.
+    let cg_ptr: *const CGImage = ptr::from_ref(cg_image);
+    let handler: Option<Retained<AnyObject>> = unsafe {
         let alloc: Allocated<AnyObject> = msg_send![handler_cls, alloc];
-        msg_send![alloc, initWithData: ns_data, options: &*empty_opts]
+        msg_send![alloc, initWithCGImage: cg_ptr, options: &*empty_opts]
     };
+    let handler = handler.ok_or_else(|| {
+        OcrError::Backend("VNImageRequestHandler initWithCGImage:options: returned nil".into())
+    })?;
 
     let requests = NSArray::from_retained_slice(&[Retained::clone(&request)]);
     let mut err_ptr: *mut NSError = ptr::null_mut();
@@ -183,8 +233,11 @@ fn perform_request(ns_data: &NSData, img_w: u32, img_h: u32) -> Result<OcrOutput
     let count = observations.count();
     let mut lines = Vec::with_capacity(count);
     for idx in 0..count {
-        let obs = observations.objectAtIndex(idx);
-        if let Some(line) = extract_observation_line(&obs, img_w, img_h) {
+        let line = autoreleasepool(|_| {
+            let obs = observations.objectAtIndex(idx);
+            extract_observation_line(&obs, img_w, img_h)
+        });
+        if let Some(line) = line {
             lines.push(line);
         }
     }
@@ -227,9 +280,35 @@ fn extract_observation_line(obs: &AnyObject, img_w: u32, img_h: u32) -> Option<T
     })
 }
 
+/// Returns `true` if `word_text` may require exact sub-word character boxes (e.g., `KEY=val`,
+/// `postgres://u:p@host`, JSON `"key":"val"`, `/Users/name/`, query params). Plain prose words
+/// skip O(len) Objective-C `boundingBoxForRange:` calls and use exact proportional slicing if ever
+/// partially matched.
+fn needs_char_boxes(word_text: &str) -> bool {
+    word_text.bytes().any(|b| {
+        matches!(
+            b,
+            b'=' | b':'
+                | b'/'
+                | b'\\'
+                | b'@'
+                | b'"'
+                | b'\''
+                | b'?'
+                | b'&'
+                | b','
+                | b';'
+                | b'('
+                | b'['
+                | b'{'
+        )
+    })
+}
+
 /// Splits a recognized line string on whitespace and queries Apple Vision's exact UTF-16
-/// `boundingBoxForRange:error:` for each word and each character so sub-word redaction
-/// (`KEY=secret`, `postgres://user:pass@host`) stays pixel-exact.
+/// `boundingBoxForRange:error:` for each word and (selectively) each character so sub-word
+/// redaction (`KEY=secret`, `postgres://user:pass@host`) stays pixel-exact without paying
+/// thousands of Obj-C calls on ordinary prose words.
 fn split_words_with_vision_boxes(
     candidate: &AnyObject,
     full_text: &str,
@@ -277,9 +356,10 @@ fn split_words_with_vision_boxes(
         )
         .unwrap_or(fallback_box);
 
-        let mut char_boxes = Vec::with_capacity(char_ranges.len());
-        let mut all_chars_ok = char_ranges.len() >= 2;
+        let mut char_boxes = Vec::new();
+        let mut all_chars_ok = char_ranges.len() >= 2 && needs_char_boxes(word_text);
         if all_chars_ok {
+            char_boxes.reserve(char_ranges.len());
             // Apple Vision `boundingBoxForRange:` can return token-wide boxes on unspaced URLs
             // or monospace strings. Verify single-char queries actually narrow below 70% of the
             // word width; otherwise leave `char_boxes` empty so `kakusu-core` uses exact

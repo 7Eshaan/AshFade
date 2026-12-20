@@ -332,15 +332,27 @@ pub(crate) fn draw_label_text_aa(
     }
 
     let stroke_r = (glyph_h * 0.095).clamp(0.55, 2.4);
+    let max_d = stroke_r + 0.55;
+    let max_d_sq = max_d * max_d;
     let aa_pad = stroke_r + 1.25;
     let spacing = glyph_h * 0.16;
     let mut cursor_x = origin.0;
     let origin_y = origin.1;
+    let mut prepared: Vec<(f32, f32, f32, f32, f32)> = Vec::with_capacity(12);
 
     for ch in text.chars() {
         let gw = glyph_h * glyph_advance_factor(ch);
         let segs = vector_glyph(ch);
         if !segs.is_empty() {
+            prepared.clear();
+            for &(ax, ay, bx, by) in segs {
+                let x0 = cursor_x + ax * gw;
+                let y0 = origin_y + ay * glyph_h;
+                let bax = (bx - ax) * gw;
+                let bay = (by - ay) * glyph_h;
+                let inv_denom = 1.0 / (bax * bax + bay * bay).max(1e-6);
+                prepared.push((x0, y0, bax, bay, inv_denom));
+            }
             let min_x =
                 ((cursor_x - aa_pad).floor().max(left_bound as f32) as u32).min(right_bound);
             let min_y =
@@ -352,45 +364,35 @@ pub(crate) fn draw_label_text_aa(
                 let fy = py as f32 + 0.5;
                 for px in min_x..max_x {
                     let fx = px as f32 + 0.5;
-                    let mut min_d = f32::INFINITY;
-                    for &(ax, ay, bx, by) in segs {
-                        let dist = sd_segment(
-                            fx,
-                            fy,
-                            cursor_x + ax * gw,
-                            origin_y + ay * glyph_h,
-                            cursor_x + bx * gw,
-                            origin_y + by * glyph_h,
-                        );
-                        if dist < min_d {
-                            min_d = dist;
+                    let mut min_d_sq = f32::INFINITY;
+                    for &(ax, ay, bax, bay, inv_denom) in &prepared {
+                        let pax = fx - ax;
+                        let pay = fy - ay;
+                        let h = ((pax * bax + pay * bay) * inv_denom).clamp(0.0, 1.0);
+                        let dx = pax - bax * h;
+                        let dy = pay - bay * h;
+                        let d_sq = dx * dx + dy * dy;
+                        if d_sq < min_d_sq {
+                            min_d_sq = d_sq;
                         }
                     }
-                    let cov = (stroke_r + 0.55 - min_d).clamp(0.0, 1.0);
-                    if cov > 0.01 {
-                        let dst = img.get_pixel(px, py).0;
-                        let out = Rgb([
-                            lerp_u8(dst[0], color.0[0], cov),
-                            lerp_u8(dst[1], color.0[1], cov),
-                            lerp_u8(dst[2], color.0[2], cov),
-                        ]);
-                        img.put_pixel(px, py, out);
+                    if min_d_sq < max_d_sq {
+                        let cov = (max_d - min_d_sq.sqrt()).clamp(0.0, 1.0);
+                        if cov > 0.01 {
+                            let dst = img.get_pixel(px, py).0;
+                            let out = Rgb([
+                                lerp_u8(dst[0], color.0[0], cov),
+                                lerp_u8(dst[1], color.0[1], cov),
+                                lerp_u8(dst[2], color.0[2], cov),
+                            ]);
+                            img.put_pixel(px, py, out);
+                        }
                     }
                 }
             }
         }
         cursor_x += gw + spacing;
     }
-}
-
-fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let pax = px - ax;
-    let pay = py - ay;
-    let bax = bx - ax;
-    let bay = by - ay;
-    let denom = (bax * bax + bay * bay).max(1e-6);
-    let h = ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0);
-    ((pax - bax * h).powi(2) + (pay - bay * h).powi(2)).sqrt()
 }
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {

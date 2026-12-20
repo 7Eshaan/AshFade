@@ -3,7 +3,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 # Optional environment variables:
-#   KAKUSU_VERSION      Specific release tag to install (e.g. v0.2.0); defaults to latest
+#   KAKUSU_VERSION      Specific release tag to install (e.g. v0.5.0); defaults to latest
 #   KAKUSU_INSTALL_DIR  CLI install directory (default: $HOME/.local/bin)
 
 set -eu
@@ -58,7 +58,7 @@ resolve_version() {
     latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
     tag="${latest_url##*/}"
     if [ -z "$tag" ] || [ "$tag" = "latest" ] || [ "$tag" = "releases" ]; then
-        fail "could not determine latest Kakusu release tag; set KAKUSU_VERSION=v0.2.0 and retry"
+        fail "could not determine latest Kakusu release tag; set KAKUSU_VERSION=v0.5.0 and retry"
     fi
     echo "$tag"
 }
@@ -86,7 +86,7 @@ main() {
     base_url="https://github.com/${REPO}/releases/download/${version}"
 
     tmpdir="$(mktemp -d)"
-    trap 'rm -rf "$tmpdir"' EXIT INT TERM
+    trap 'rm -rf "$tmpdir"' EXIT
 
     say "downloading Kakusu ${version} (${target}) ..."
     curl -fsSL "${base_url}/${archive}" -o "${tmpdir}/${archive}" \
@@ -99,7 +99,8 @@ main() {
 
     actual="$(compute_sha256 "${tmpdir}/${archive}")"
     if [ "$actual" != "$expected" ]; then
-        fail "SHA-256 verification failed!\n  expected: ${expected}\n  actual:   ${actual}"
+        printf 'kakusu error: SHA-256 verification failed!\n  expected: %s\n  actual:   %s\n' "$expected" "$actual" >&2
+        exit 1
     fi
     say "verified SHA-256 (${actual%????????????????????????????????????????????????????}...)"
 
@@ -118,13 +119,17 @@ main() {
 
         if [ -d "${stage}/Kakusu.app" ]; then
             if [ -w "/Applications" ]; then
-                app_dest="/Applications/Kakusu.app"
+                app_parent="/Applications"
             else
-                mkdir -p "$HOME/Applications"
-                app_dest="$HOME/Applications/Kakusu.app"
+                app_parent="$HOME/Applications"
+                mkdir -p "$app_parent"
             fi
+            app_dest="${app_parent}/Kakusu.app"
+            app_stage="${app_parent}/.Kakusu.app.install.$$"
+            rm -rf "$app_stage"
+            cp -R "${stage}/Kakusu.app" "$app_stage"
             rm -rf "$app_dest"
-            cp -R "${stage}/Kakusu.app" "$app_dest"
+            mv "$app_stage" "$app_dest"
             say "installed macOS app -> ${app_dest}"
         fi
     else
@@ -139,7 +144,7 @@ main() {
 Type=Application
 Name=Kakusu
 Comment=100% offline screenshot secret redactor
-Exec=${BIN_DIR}/kakusu-app
+Exec="${BIN_DIR}/kakusu-app"
 Terminal=false
 Categories=Utility;Security;Graphics;
 EOF

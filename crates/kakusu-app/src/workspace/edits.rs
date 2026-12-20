@@ -243,7 +243,7 @@ mod tests {
     fn session() -> LoadedImage {
         let img = RgbImage::new(320, 120);
         LoadedImage {
-            original_render: crate::worker::rgb_to_render_image(&img),
+            original_render: Some(crate::worker::rgb_to_render_image(&img)),
             original: Arc::new(img),
             redacted_render: None,
             preview_scratch: RgbImage::default(),

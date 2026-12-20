@@ -31,6 +31,3 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { workspace = true, features = ["wayland-data-control"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-kakusu-live.workspace = true

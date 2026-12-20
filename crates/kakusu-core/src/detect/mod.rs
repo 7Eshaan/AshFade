@@ -1,7 +1,6 @@
 //! Pluggable secret and PII detectors operating on OCR-recovered text.
 
 pub mod allowlist;
-pub mod barcode;
 pub mod checksum;
 pub mod context;
 pub mod custom;
@@ -20,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use crate::ocr::BBox;
 
 pub use allowlist::Allowlist;
-pub use barcode::detect_barcodes;
 pub use context::ContextDetector;
 pub use custom::{CustomRule, CustomRuleError, CustomRulesDetector};
 pub use entropy::EntropyDetector;
@@ -58,8 +56,6 @@ pub enum SecretKind {
     HighEntropy,
     /// QR code containing potential 2FA secrets, Wi-Fi credentials, or auth tokens.
     QrCode,
-    /// An opt-in 1D barcode candidate found directly in the image.
-    Barcode,
     /// Region manually drawn by the user.
     Manual,
 }
@@ -67,7 +63,7 @@ pub enum SecretKind {
 impl SecretKind {
     /// Whether this category is located from pixels without an OCR text value.
     pub const fn is_visual_code(self) -> bool {
-        matches!(self, Self::QrCode | Self::Barcode)
+        matches!(self, Self::QrCode)
     }
 
     /// Short uppercase label suitable for UI chips and `Label` redaction style.
@@ -85,7 +81,6 @@ impl SecretKind {
             Self::HostPath => "PATH",
             Self::HighEntropy => "ENTROPY",
             Self::QrCode => "QR CODE",
-            Self::Barcode => "BARCODE",
             Self::Manual => "REDACTED",
         }
     }

@@ -8,8 +8,9 @@ use crate::detect::checksum::verhoeff_valid;
 use crate::detect::{Confidence, SecretKind, TextMatch};
 
 /// 12-digit Aadhaar number with optional spaces or hyphens (`XXXX XXXX XXXX`).
-static AADHAAR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b([2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4})\b").expect("aadhaar regex"));
+static AADHAAR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b([2-9]\d{3}[ \t-]?\d{4}[ \t-]?\d{4})\b").expect("aadhaar regex")
+});
 
 /// Indian Permanent Account Number (`ABCDE1234F`, 4th char indicates holder type).
 static PAN_RE: LazyLock<Regex> =
@@ -17,7 +18,7 @@ static PAN_RE: LazyLock<Regex> =
 
 /// Indian mobile numbers with `+91` country code.
 static IN_PHONE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[\s(:=])(\+91[\s-]?[6-9]\d{4}[\s-]?\d{5})\b").expect("in phone regex")
+    Regex::new(r"(?:^|[ \t(:=])(\+91[ \t-]?[6-9]\d{4}[ \t-]?\d{5})\b").expect("in phone regex")
 });
 
 pub(super) fn detect(text: &str) -> Vec<TextMatch> {

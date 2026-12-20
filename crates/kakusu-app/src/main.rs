@@ -17,21 +17,23 @@ mod history;
 mod icons;
 #[cfg(target_os = "macos")]
 mod large_alloc;
-#[cfg(target_os = "macos")]
-mod live;
 mod theme;
 mod worker;
 mod workspace;
 
+use std::collections::VecDeque;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::Duration;
 
 use clap::Parser;
 use gpui::{
-    App, Bounds, Global, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowId, WindowKind, WindowOptions, point, prelude::*, px, size,
+    App, Bounds, Global, KeyBinding, Menu, MenuItem, Task, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowId, WindowKind, WindowOptions, point, prelude::*, px, size,
 };
 use gpui_platform::application;
 
@@ -61,18 +63,102 @@ struct AppArgs {
 /// Idle timeout before unloading resident `rten` OCR models when running headless in the tray.
 const IDLE_MODEL_UNLOAD_AFTER: Duration = Duration::from_secs(60);
 
-/// App-lifetime state shared across the menu bar tray, global hotkey, headless Auto-Watch,
+/// Push-based signal delivered from OS callbacks (tray, global hotkey, Dock `open_urls`) to the
+/// GPUI foreground loop with zero polling timers.
+enum AppSignal {
+    Desktop(DesktopEvent),
+    OpenFile(PathBuf),
+}
+
+struct QueueState<T> {
+    items: VecDeque<T>,
+    waker: Option<Waker>,
+}
+
+/// Zero-dependency async wake queue so OS callbacks wake GPUI immediately at 0 Hz idle.
+struct EventQueue<T> {
+    inner: Arc<Mutex<QueueState<T>>>,
+}
+
+impl<T> Clone for EventQueue<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<T> EventQueue<T> {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(QueueState {
+                items: VecDeque::new(),
+                waker: None,
+            })),
+        }
+    }
+
+    fn push(&self, value: T) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.items.push_back(value);
+            if let Some(waker) = state.waker.take() {
+                waker.wake();
+            }
+        }
+    }
+
+    fn recv(&self) -> RecvFuture<T> {
+        RecvFuture {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+struct RecvFuture<T> {
+    inner: Arc<Mutex<QueueState<T>>>,
+}
+
+impl<T> Future for RecvFuture<T> {
+    type Output = T;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let Ok(mut state) = self.inner.lock() else {
+            return Poll::Pending;
+        };
+        if let Some(item) = state.items.pop_front() {
+            Poll::Ready(item)
+        } else {
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+/// App-lifetime state shared across the menu bar tray, global hotkey, unified Auto-Watch,
 /// Dock reopen / Open-With handler, and any open [`KakusuWorkspace`] window.
 pub(crate) struct KakusuRuntime {
     pub(crate) desktop: Rc<DesktopBridge>,
     pub(crate) engine: OcrEngineHandle,
     pub(crate) config: AppConfig,
-    pub(crate) pending_open_files: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) active_window: Option<WindowHandle<KakusuWorkspace>>,
+    window_opening: bool,
+    pending_launch: Option<LaunchAction>,
     capture_launch: CaptureLaunch,
     pub(crate) capture_overlays: Vec<WindowHandle<CaptureOverlayView>>,
     pub(crate) watch: clipboard::Watch,
     pub(crate) headless_scanning: bool,
+    pub(crate) tray_anim_gen: u64,
+    auto_watch_task: Option<Task<()>>,
+    reaper_task: Option<Task<()>>,
+}
+
+impl KakusuRuntime {
+    /// Advances and returns the monotonic tray animation generation so overlapping tasks never
+    /// fight over the menu bar icon.
+    pub(crate) fn next_tray_anim_gen(&mut self) -> u64 {
+        self.tray_anim_gen = self.tray_anim_gen.wrapping_add(1);
+        self.tray_anim_gen
+    }
 }
 
 impl Global for KakusuRuntime {}
@@ -99,17 +185,17 @@ fn main() {
         LaunchAction::None
     };
 
-    let pending_open_files: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
-    let open_files_sink = Arc::clone(&pending_open_files);
+    let signal_queue: EventQueue<AppSignal> = EventQueue::new();
+    let url_sink = signal_queue.clone();
 
     let app = application().with_assets(icons::KakusuAssets);
     app.on_open_urls(move |urls: Vec<String>| {
-        if let Ok(mut queue) = open_files_sink.lock() {
-            for raw in urls {
-                if let Some(path) = parse_file_url(&raw) {
-                    queue.push(path);
-                }
-            }
+        if let Some(path) = urls
+            .into_iter()
+            .filter_map(|raw| parse_file_url(&raw))
+            .next_back()
+        {
+            url_sink.push(AppSignal::OpenFile(path));
         }
     });
     app.on_reopen(|cx: &mut App| {
@@ -119,7 +205,10 @@ fn main() {
     app.run(move |cx: &mut App| {
         // Initialize system tray, runtime Dock icon, and global hotkey on the main thread.
         let initial_config = AppConfig::load();
-        let desktop = Rc::new(DesktopBridge::init(initial_config.auto_watch));
+        let desktop_sink = signal_queue.clone();
+        let desktop = Rc::new(DesktopBridge::init(initial_config.auto_watch, move |ev| {
+            desktop_sink.push(AppSignal::Desktop(ev));
+        }));
         let engine = OcrEngineHandle::default();
         desktop.set_resting_icon(initial_config.auto_watch);
 
@@ -137,39 +226,60 @@ fn main() {
             desktop,
             engine,
             config: initial_config,
-            pending_open_files,
             active_window: None,
+            window_opening: false,
+            pending_launch: None,
             capture_launch: CaptureLaunch::default(),
             capture_overlays: Vec::new(),
             watch: clipboard::Watch::default(),
             headless_scanning: false,
+            tray_anim_gen: 0,
+            auto_watch_task: None,
+            reaper_task: None,
         });
 
-        #[cfg(target_os = "macos")]
-        live::init(cx);
         register_menus_and_keybindings(cx);
 
         // Closing the window frees GPU textures while keeping Kakusu resident in menu bar / Dock.
-        cx.on_window_closed(|cx, closed_id| {
-            let runtime = cx.global_mut::<KakusuRuntime>();
-            if runtime
-                .active_window
-                .is_some_and(|handle| handle.window_id() == closed_id)
-            {
-                runtime.watch.invalidate();
-                runtime.active_window = None;
-            }
-            runtime
-                .capture_overlays
-                .retain(|handle| handle.window_id() != closed_id);
-        })
-        .detach();
+        cx.on_window_closed(handle_window_closed).detach();
 
-        spawn_desktop_event_loop(cx);
-        spawn_headless_auto_watch_loop(cx);
-        spawn_idle_model_reaper(cx);
+        spawn_signal_loop(signal_queue, cx);
+        sync_auto_watch_task(cx);
         open_or_focus_window(initial_action, cx);
     });
+}
+
+fn handle_window_closed(cx: &mut App, closed_id: WindowId) {
+    let (closed_main, closed_overlay) = {
+        let runtime = cx.global_mut::<KakusuRuntime>();
+        let main = if runtime
+            .active_window
+            .is_some_and(|handle| handle.window_id() == closed_id)
+        {
+            runtime.watch.invalidate();
+            runtime.active_window = None;
+            true
+        } else {
+            false
+        };
+        let before = runtime.capture_overlays.len();
+        runtime
+            .capture_overlays
+            .retain(|handle| handle.window_id() != closed_id);
+        (main, runtime.capture_overlays.len() != before)
+    };
+    if closed_main {
+        let runtime = cx.global_mut::<KakusuRuntime>();
+        if !runtime.headless_scanning {
+            runtime.next_tray_anim_gen();
+            let watching = runtime.config.auto_watch;
+            runtime.desktop.set_resting_icon(watching);
+        }
+        schedule_idle_model_reaper(cx);
+    }
+    if closed_overlay {
+        close_other_capture_overlays(closed_id, cx);
+    }
 }
 
 fn register_menus_and_keybindings(cx: &mut App) {
@@ -495,7 +605,18 @@ pub(crate) fn open_or_focus_window(action: LaunchAction, cx: &mut App) {
 }
 
 fn open_fresh_window(action: LaunchAction, cx: &mut App) {
-    cx.global_mut::<KakusuRuntime>().watch.invalidate();
+    {
+        let runtime = cx.global_mut::<KakusuRuntime>();
+        if runtime.window_opening {
+            // Coalesce concurrent open requests so rapid Dock/tray/URL triggers never spawn
+            // duplicate main windows.
+            runtime.pending_launch = Some(action);
+            return;
+        }
+        runtime.window_opening = true;
+        runtime.reaper_task = None;
+        runtime.watch.invalidate();
+    }
     let bounds = Bounds::centered(None, size(px(1140.0), px(750.0)), cx);
     let desktop = Rc::clone(&cx.global::<KakusuRuntime>().desktop);
     let engine = cx.global::<KakusuRuntime>().engine.clone();
@@ -521,42 +642,39 @@ fn open_fresh_window(action: LaunchAction, cx: &mut App) {
     );
 
     cx.spawn(async move |cx| {
-        if let Ok(handle) = open_task.await {
-            cx.update(|cx| {
-                cx.global_mut::<KakusuRuntime>().active_window = Some(handle);
+        let res = open_task.await;
+        cx.update(|cx| {
+            let (opened, pending) = {
+                let runtime = cx.global_mut::<KakusuRuntime>();
+                runtime.window_opening = false;
+                let ok = if let Ok(handle) = res {
+                    runtime.active_window = Some(handle);
+                    true
+                } else {
+                    false
+                };
+                (ok, runtime.pending_launch.take())
+            };
+            if opened {
                 cx.activate(true);
-            });
-        }
+            }
+            if let Some(next_action) = pending {
+                open_or_focus_window(next_action, cx);
+            }
+        });
     })
     .detach();
 }
 
-/// App-level event poller for menu bar tray items and the `⌘⇧6` global hotkey.
-/// Runs continuously even when all windows are closed.
-fn spawn_desktop_event_loop(cx: &App) {
+/// Push-driven app-level event loop for tray items, global `⌘⇧6` hotkey, and Finder Open-With.
+/// Sleeps at 0 Hz idle until an OS callback wakes the queue.
+fn spawn_signal_loop(queue: EventQueue<AppSignal>, cx: &App) {
     cx.spawn(async move |cx| {
         loop {
-            #[cfg(target_os = "macos")]
-            let interval = cx.update(|cx| if live::active(cx) { 16 } else { 80 });
-            #[cfg(not(target_os = "macos"))]
-            let interval = 80;
-            cx.background_executor()
-                .timer(Duration::from_millis(interval))
-                .await;
-            cx.update(|cx| {
-                let events = cx.global::<KakusuRuntime>().desktop.poll_events();
-                for ev in events {
-                    handle_desktop_event(ev, cx);
-                }
-
-                let opened_paths: Vec<PathBuf> = cx
-                    .global::<KakusuRuntime>()
-                    .pending_open_files
-                    .lock()
-                    .map_or_default(|mut q| std::mem::take(&mut *q));
-                if let Some(path) = opened_paths.into_iter().last() {
-                    open_or_focus_window(LaunchAction::OpenFile(path), cx);
-                }
+            let signal = queue.recv().await;
+            cx.update(|cx| match signal {
+                AppSignal::Desktop(ev) => handle_desktop_event(ev, cx),
+                AppSignal::OpenFile(path) => open_or_focus_window(LaunchAction::OpenFile(path), cx),
             });
         }
     })
@@ -587,6 +705,7 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
                 if watched {
                     clipboard::arm(cx);
                 }
+                sync_auto_watch_task(cx);
                 let runtime = cx.global::<KakusuRuntime>();
                 if runtime.headless_scanning {
                     runtime.desktop.set_auto_watch_checked(watched);
@@ -595,30 +714,48 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
                 }
             }
         }
-        #[cfg(target_os = "macos")]
-        DesktopEvent::Live(action) => live::handle(action, cx),
         DesktopEvent::Quit => cx.quit(),
     }
 }
 
-/// Runs Auto-Watch silently in the menu bar whenever the user has closed the main window.
-/// Reads live configuration from [`KakusuRuntime`] in memory (zero periodic disk I/O).
-fn spawn_headless_auto_watch_loop(cx: &App) {
-    cx.spawn(async move |cx| {
+/// Starts or stops the unified Auto-Watch clipboard watcher strictly according to
+/// `runtime.config.auto_watch` so disabled Auto-Watch costs 0 timers and 0 wakeups/sec.
+pub(crate) fn sync_auto_watch_task(cx: &mut App) {
+    let enabled = cx.global::<KakusuRuntime>().config.auto_watch;
+    if !enabled {
+        cx.global_mut::<KakusuRuntime>().auto_watch_task = None;
+        return;
+    }
+    if cx.global::<KakusuRuntime>().auto_watch_task.is_some() {
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(750))
                 .await;
-            cx.update(|cx| {
+            let keep_running = cx.update(|cx| {
                 let runtime = cx.global::<KakusuRuntime>();
-                if runtime.active_window.is_some()
-                    || runtime.headless_scanning
-                    || !runtime.config.auto_watch
-                {
-                    return;
+                if !runtime.config.auto_watch {
+                    return false;
+                }
+                if let Some(handle) = runtime.active_window {
+                    if let Some((rgb, job)) = clipboard::read_for_scan(cx, clipboard::Origin::Watch)
+                    {
+                        let mut payload = Some((rgb, job));
+                        let _ = handle.update(cx, |view, window, cx| {
+                            if let Some((rgb, job)) = payload.take() {
+                                view.handle_auto_watch_image(rgb, job, window, cx);
+                            }
+                        });
+                    }
+                    return true;
+                }
+                if runtime.headless_scanning {
+                    return true;
                 }
                 let Some((rgb, job)) = clipboard::read_for_scan(cx, clipboard::Origin::Tray) else {
-                    return;
+                    return true;
                 };
                 let runtime = cx.global_mut::<KakusuRuntime>();
                 runtime.headless_scanning = true;
@@ -629,29 +766,40 @@ fn spawn_headless_auto_watch_loop(cx: &App) {
                     runtime.engine.clone(),
                     cx,
                 );
+                true
             });
+            if !keep_running {
+                break;
+            }
         }
-    })
-    .detach();
+    });
+    cx.global_mut::<KakusuRuntime>().auto_watch_task = Some(task);
 }
 
-/// Periodically unloads the embedded `rten` neural OCR models after 60 s of inactivity while
-/// running headless in the menu bar. The allocator may retain released pages.
-fn spawn_idle_model_reaper(cx: &App) {
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_secs(15))
-                .await;
-            cx.update(|cx| {
-                let runtime = cx.global::<KakusuRuntime>();
-                if runtime.active_window.is_none() && !runtime.headless_scanning {
-                    runtime.engine.unload_if_idle(IDLE_MODEL_UNLOAD_AFTER);
-                }
-            });
-        }
-    })
-    .detach();
+/// Arms a one-shot 60 s timer to unload embedded `rten` models only when no window is open,
+/// no headless scan is running, and the models are actually loaded (0 Hz idle otherwise).
+fn schedule_idle_model_reaper(cx: &mut App) {
+    let should_arm = {
+        let runtime = cx.global::<KakusuRuntime>();
+        runtime.active_window.is_none() && !runtime.headless_scanning && runtime.engine.is_loaded()
+    };
+    if !should_arm {
+        cx.global_mut::<KakusuRuntime>().reaper_task = None;
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(IDLE_MODEL_UNLOAD_AFTER)
+            .await;
+        cx.update(|cx| {
+            let runtime = cx.global_mut::<KakusuRuntime>();
+            runtime.reaper_task = None;
+            if runtime.active_window.is_none() && !runtime.headless_scanning {
+                runtime.engine.unload_if_idle(IDLE_MODEL_UNLOAD_AFTER);
+            }
+        });
+    });
+    cx.global_mut::<KakusuRuntime>().reaper_task = Some(task);
 }
 
 /// Converts a macOS `file://...` URL (or raw path string) delivered by Dock drop / *Open With*
@@ -703,15 +851,18 @@ fn run_headless_auto_clean(
     job: clipboard::Job,
     cfg: AppConfig,
     engine: OcrEngineHandle,
-    cx: &App,
+    cx: &mut App,
 ) {
+    let anim_gen = cx.global_mut::<KakusuRuntime>().next_tray_anim_gen();
+    cx.global_mut::<KakusuRuntime>().reaper_task = None;
+
     // Animate the menu bar laser sweep while scanning silently in the background.
     cx.spawn(async move |cx| {
         let mut frame = 0usize;
         loop {
             let keep_going = cx.update(|cx| {
                 let runtime = cx.global::<KakusuRuntime>();
-                if !runtime.headless_scanning {
+                if !runtime.headless_scanning || runtime.tray_anim_gen != anim_gen {
                     return false;
                 }
                 runtime.desktop.set_scan_frame(frame);
@@ -742,11 +893,12 @@ fn run_headless_auto_clean(
             })
             .await;
 
-        let mut play_success = false;
+        let mut success_gen = None;
         cx.update(|cx| {
             cx.global_mut::<KakusuRuntime>().headless_scanning = false;
+            let mut played = false;
             if let Ok(Some((rgb, clean_rgb, clean_png))) = outcome {
-                play_success = clipboard::publish(cx, &clean_rgb, clean_png, Some((job, &rgb)))
+                played = clipboard::publish(cx, &clean_rgb, clean_png, Some((job, &rgb)))
                     .unwrap_or_else(|_| {
                         tracing::warn!("Auto-Watch clipboard write failed");
                         false
@@ -754,19 +906,29 @@ fn run_headless_auto_clean(
             } else if outcome.is_err() {
                 tracing::warn!("Auto-Watch scan failed, clipboard left unchanged");
             }
-            if !play_success {
-                let runtime = cx.global::<KakusuRuntime>();
-                runtime.desktop.set_resting_icon(runtime.config.auto_watch);
+            let runtime = cx.global_mut::<KakusuRuntime>();
+            if played {
+                success_gen = Some(runtime.next_tray_anim_gen());
+            } else if runtime.tray_anim_gen == anim_gen {
+                let watching = runtime.config.auto_watch;
+                runtime.desktop.set_resting_icon(watching);
             }
+            schedule_idle_model_reaper(cx);
         });
 
-        if play_success {
+        if let Some(sgen) = success_gen {
             for frame in 0..TRAY_SUCCESS_FRAMES {
-                cx.update(|cx| {
-                    cx.global::<KakusuRuntime>()
-                        .desktop
-                        .set_success_frame(frame);
+                let keep = cx.update(|cx| {
+                    let runtime = cx.global::<KakusuRuntime>();
+                    if runtime.tray_anim_gen != sgen {
+                        return false;
+                    }
+                    runtime.desktop.set_success_frame(frame);
+                    true
                 });
+                if !keep {
+                    return;
+                }
                 cx.background_executor()
                     .timer(Duration::from_millis(36))
                     .await;
@@ -776,7 +938,7 @@ fn run_headless_auto_clean(
                 .await;
             cx.update(|cx| {
                 let runtime = cx.global::<KakusuRuntime>();
-                if !runtime.headless_scanning {
+                if runtime.tray_anim_gen == sgen && !runtime.headless_scanning {
                     runtime.desktop.set_resting_icon(runtime.config.auto_watch);
                 }
             });

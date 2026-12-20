@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::path::Path;
 
 use crate::KakusuRuntime;
@@ -25,8 +26,11 @@ use gpui::{App, ClipboardEntry};
 use gpui::{ClipboardItem, Image as GpuiImage, ImageFormat};
 use image::RgbImage;
 
+/// Maximum image file size loaded from disk/clipboard paths (100 MiB) to prevent OOM freezes.
+const MAX_IMAGE_FILE_BYTES: u64 = 100 * 1024 * 1024;
+
 /// Reads an image from the system clipboard using GPUI native first, then `arboard`.
-fn read_image(cx: &App) -> Result<RgbImage> {
+fn read_image(cx: &App, allow_external_paths: bool) -> Result<RgbImage> {
     // 1. Try GPUI's native clipboard first.
     if let Some(item) = cx.read_from_clipboard() {
         for entry in item.entries() {
@@ -37,7 +41,7 @@ fn read_image(cx: &App) -> Result<RgbImage> {
                         return Ok(decoded.into_rgb8());
                     }
                 }
-                ClipboardEntry::ExternalPaths(paths) => {
+                ClipboardEntry::ExternalPaths(paths) if allow_external_paths => {
                     for path in paths.paths() {
                         if let Ok(img) = load_image_file(path) {
                             tracing::debug!("loaded image from clipboard file path");
@@ -45,7 +49,7 @@ fn read_image(cx: &App) -> Result<RgbImage> {
                         }
                     }
                 }
-                ClipboardEntry::String(_) => {}
+                ClipboardEntry::ExternalPaths(_) | ClipboardEntry::String(_) => {}
             }
         }
     }
@@ -135,11 +139,13 @@ fn sequence() -> Option<u64> {
 }
 
 pub(crate) fn arm(cx: &mut App) {
-    let last_seen = read_image(cx).ok().as_ref().map(fingerprint);
+    let before = sequence();
+    let last_seen = read_image(cx, false).ok().as_ref().map(fingerprint);
+    let after = sequence();
     let watch = &mut cx.global_mut::<KakusuRuntime>().watch;
     watch.invalidate();
     watch.last_seen = last_seen;
-    watch.last_sequence = None;
+    watch.last_sequence = if before == after { before } else { None };
 }
 
 pub(crate) fn read_for_scan(cx: &mut App, origin: Origin) -> Option<(RgbImage, Job)> {
@@ -151,9 +157,15 @@ pub(crate) fn read_for_scan(cx: &mut App, origin: Origin) -> Option<(RgbImage, J
     {
         return None;
     }
-    let Ok(image) = read_image(cx) else {
-        // Text between two identical screenshots makes the second one new.
-        cx.global_mut::<KakusuRuntime>().watch.last_seen = None;
+    let allow_paths = origin == Origin::Paste;
+    let Ok(image) = read_image(cx, allow_paths) else {
+        // Record the sequence on non-image clipboards too so plain text or copied non-image files
+        // are not re-polled every 750 ms forever.
+        let watch = &mut cx.global_mut::<KakusuRuntime>().watch;
+        watch.last_seen = None;
+        if before == sequence() {
+            watch.last_sequence = before;
+        }
         return None;
     };
     if before != sequence() {
@@ -206,12 +218,13 @@ pub(crate) fn publish(
 
     if let Some((job, original)) = automatic {
         let rt = cx.global::<KakusuRuntime>();
+        let allow_paths = job.origin == Origin::Paste;
         if !rt.watch.valid(
             job,
             rt.config.auto_watch,
             rt.config.auto_copy,
             rt.active_window.is_some(),
-        ) || !unchanged(job, original, sequence, || read_image(cx))
+        ) || !unchanged(job, original, sequence, || read_image(cx, allow_paths))
         {
             return Ok(false);
         }
@@ -222,19 +235,37 @@ pub(crate) fn publish(
     clipboard
         .set_image(item)
         .context("writing clean redacted image to clipboard")?;
+    let written_seq = sequence();
     let watch = &mut cx.global_mut::<KakusuRuntime>().watch;
     watch.invalidate();
     watch.last_seen = Some(output);
-    watch.last_sequence = None;
+    watch.last_sequence = written_seq;
     Ok(true)
 }
 
-/// Loads an image file from disk (PNG/JPEG/WebP) into RGB8.
+/// Loads an image file from disk (PNG/JPEG/WebP) into RGB8 with size and magic-byte guards.
 pub(crate) fn load_image_file(path: &Path) -> Result<RgbImage> {
-    // Clipboard file lists can contain pipes or devices. Never open one on the UI thread.
-    if !path.is_file() {
+    // Clipboard file lists can contain pipes, devices, or huge videos/archives. Never open
+    // unbounded files on the UI thread.
+    let meta = fs::metadata(path).with_context(|| format!("inspecting {}", path.display()))?;
+    if !meta.is_file() {
         return Err(anyhow!("not a regular file: {}", path.display()));
     }
+    if meta.len() > MAX_IMAGE_FILE_BYTES {
+        return Err(anyhow!(
+            "file exceeds 100 MiB image limit: {}",
+            path.display()
+        ));
+    }
+    // Sniff magic bytes before reading the full file into memory.
+    let mut header = [0u8; 32];
+    let n = fs::File::open(path)
+        .with_context(|| format!("opening {}", path.display()))?
+        .read(&mut header)
+        .with_context(|| format!("peeking {}", path.display()))?;
+    image::guess_format(&header[..n])
+        .with_context(|| format!("unsupported image format: {}", path.display()))?;
+
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let decoded =
         image::load_from_memory(&bytes).with_context(|| format!("decoding {}", path.display()))?;
@@ -249,7 +280,7 @@ fn read_image_arboard() -> Result<RgbImage> {
 
     let width = u32::try_from(img_data.width).context("clipboard image width overflow")?;
     let height = u32::try_from(img_data.height).context("clipboard image height overflow")?;
-    let rgba = img_data.bytes.into_owned();
+    let rgba = img_data.bytes.as_ref();
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))

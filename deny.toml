@@ -3,6 +3,12 @@
 # license hygiene, and supply-chain safety.
 
 [graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
 all-features = false
 no-default-features = false
 

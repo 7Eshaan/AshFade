@@ -6,11 +6,14 @@ use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use kakusu_core::{Allowlist, CustomRule, Preset, RedactionStyle, Region};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemeMode;
+
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Offline OCR engine preference.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,12 +42,9 @@ impl OcrEngineKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct AppConfig {
-    /// Unreadable preferences must never be overwritten by unrelated edits.
+    /// Set when an existing config.toml could not be read or parsed so we never clobber it.
     #[serde(skip)]
     pub(crate) invalid_file: bool,
-    /// Live Shield preferences, independent of one-shot capture.
-    #[cfg(target_os = "macos")]
-    pub(crate) live: crate::live::Preferences,
     /// Active redaction style (`blur`, `pixelate`, `solid`, `label`).
     pub(crate) style: RedactionStyle,
     /// Detection sensitivity preset (`minimal`, `balanced`, `paranoid`).
@@ -62,8 +62,6 @@ pub(crate) struct AppConfig {
     pub(crate) scan_animation: bool,
     /// Scan image pixels for QR codes (2FA TOTP, Wi-Fi credentials, auth links).
     pub(crate) detect_qr_codes: bool,
-    /// Scan for axis-aligned 1D barcode patterns.
-    pub(crate) detect_barcodes: bool,
     /// Enabled regional PII packs (India, US, EU).
     pub(crate) regions: Vec<Region>,
     /// Pixel padding around detected secret boxes.
@@ -77,8 +75,6 @@ pub(crate) struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            #[cfg(target_os = "macos")]
-            live: crate::live::Preferences::default(),
             invalid_file: false,
             style: RedactionStyle::Blur,
             preset: Preset::Balanced,
@@ -88,7 +84,6 @@ impl Default for AppConfig {
             auto_watch: false,
             scan_animation: true,
             detect_qr_codes: true,
-            detect_barcodes: false,
             regions: Vec::new(),
             padding_px: 4,
             allowlist: Allowlist::default(),
@@ -101,11 +96,14 @@ impl AppConfig {
     /// Resolves the platform-appropriate config file path without external path crates.
     pub(crate) fn config_path() -> Option<PathBuf> {
         #[cfg(target_os = "windows")]
-        let base = env::var_os("APPDATA").map(PathBuf::from);
+        let base = env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty());
 
         #[cfg(not(target_os = "windows"))]
         let base = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
 
         base.map(|dir| dir.join("kakusu").join("config.toml"))
@@ -116,7 +114,9 @@ impl AppConfig {
             .as_deref()
             .and_then(Self::load_from)
             .unwrap_or_else(|| {
-                tracing::warn!("Cannot verify config.toml. Saving and Shield disabled.");
+                tracing::warn!(
+                    "Could not parse config.toml; using defaults without overwriting it."
+                );
                 Self {
                     invalid_file: true,
                     ..Self::default()
@@ -132,30 +132,7 @@ impl AppConfig {
             }
             Err(_) => return None,
         };
-        let parsed: Self = toml::from_str(&raw).ok()?;
-        #[cfg(target_os = "macos")]
-        {
-            let fields: toml::Table = toml::from_str(&raw).ok()?;
-            if !kakusu_live::complete(&raw) || !parsed.live.valid() {
-                return None;
-            }
-            if !fields.contains_key("live") {
-                if raw
-                    .trim_start_matches('\u{feff}')
-                    .trim_start()
-                    .starts_with("# Kakusu preferences")
-                    || fields.is_empty()
-                {
-                    return None;
-                }
-                // A pre-Shield file may be a hand-written subset of screenshot
-                // settings. Keep those, but never infer consent to broadcast.
-                let mut legacy = parsed;
-                legacy.live.review_required = true;
-                return Some(legacy);
-            }
-        }
-        Some(parsed)
+        toml::from_str(&raw).ok()
     }
 
     /// Reports failure without logging TOML data. Newly created Unix files are private.
@@ -171,14 +148,13 @@ impl AppConfig {
     }
 
     fn write_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.invalid_file, "Repair preferences first");
+        anyhow::ensure!(!self.invalid_file, "Repair config.toml before saving");
         let serialized = toml::to_string_pretty(self)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        // Only an explicit preference write stages a private replacement.
-        // A crash before rename leaves the verified file intact.
-        let staging = path.with_extension(format!("toml.{}.pending", std::process::id()));
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging = path.with_extension(format!("toml.{}.{seq}.pending", std::process::id()));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -188,9 +164,7 @@ impl AppConfig {
         }
         let mut file = options.open(&staging)?;
         let result = (|| -> std::io::Result<()> {
-            writeln!(file, "# Kakusu preferences v1")?;
             file.write_all(serialized.as_bytes())?;
-            writeln!(file, "\n# End Kakusu preferences")?;
             file.sync_all()?;
             drop(file);
             fs::rename(&staging, path)
@@ -260,49 +234,40 @@ mod tests {
         assert_eq!(cfg, decoded);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn bad_or_interrupted_preferences_cannot_reset_or_replace_policy() {
+    fn legacy_and_hand_edited_toml_loads_and_malformed_file_is_not_clobbered() {
         let base = std::env::temp_dir().join(format!("kakusu-pref-{}", std::process::id()));
-        std::fs::create_dir(&base).unwrap();
+        let _ = std::fs::create_dir_all(&base);
         let path = base.join("config.toml");
-        let mut cfg = AppConfig::load_from(&path).unwrap();
-        std::fs::write(&path, "padding_px=12").unwrap();
+
+        // Missing file loads defaults cleanly.
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(AppConfig::load_from(&path), Some(AppConfig::default()));
+
+        // Hand-edited subset & legacy v0.4.0 `[live]` / `detect_barcodes` fields load seamlessly.
+        std::fs::write(
+            &path,
+            "padding_px = 12\ndetect_barcodes = true\n[live]\nonly = 'org.fake.Test'\n",
+        )
+        .unwrap();
         let legacy = AppConfig::load_from(&path).unwrap();
-        assert!(legacy.live.review_required);
         assert_eq!(legacy.padding_px, 12);
-        cfg.live.only = "org.fake.Test".to_owned();
-        cfg.live
-            .regions
-            .push(kakusu_core::BBox::new(1, 1, 900, 400));
-        cfg.write_to(&path).unwrap();
-        assert_eq!(AppConfig::load_from(&path).unwrap(), cfg);
-        let valid = std::fs::read_to_string(&path).unwrap();
-        let staging = path.with_extension(format!("toml.{}.pending", std::process::id()));
-        std::fs::write(&staging, "interrupted").unwrap();
-        assert!(AppConfig::default().write_to(&path).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), valid);
-        std::fs::remove_file(staging).unwrap();
-        for invalid in [
-            "",
-            "[live]",
-            "[live]\nonly='org.fake.Test'",
-            "bad=[",
-            valid.split("# End").next().unwrap(),
-            &format!("  {}", valid.split("# End").next().unwrap()),
-            "# Kakusu preferences v1\nstyle='blur' # End Kakusu preferences",
-            "  # Kakusu preferences v1\nstyle='blur'\n# End Kakusu preferences",
-        ] {
-            std::fs::write(&path, invalid).unwrap();
-            assert!(AppConfig::load_from(&path).is_none());
-            let locked = AppConfig {
-                invalid_file: true,
-                ..AppConfig::default()
-            };
-            assert!(locked.write_to(&path).is_err());
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
-        }
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(base).unwrap();
+
+        // Saving persists cleanly and round-trips.
+        legacy.write_to(&path).unwrap();
+        assert_eq!(AppConfig::load_from(&path), Some(legacy));
+
+        // Malformed TOML refuses overwrite when `invalid_file` is set.
+        std::fs::write(&path, "bad = [").unwrap();
+        assert!(AppConfig::load_from(&path).is_none());
+        let locked = AppConfig {
+            invalid_file: true,
+            ..AppConfig::default()
+        };
+        assert!(locked.write_to(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bad = [");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&base);
     }
 }

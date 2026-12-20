@@ -152,7 +152,6 @@ impl Compare {
         let accent = pal.accent;
         let ink = pal.accent_text;
         let position = self.position;
-        let lag = position - self.ends.position;
         let scale = if self.held() {
             0.9
         } else if self.hovered {
@@ -164,24 +163,33 @@ impl Compare {
         div()
             .absolute()
             .inset_0()
-            .overflow_hidden()
             .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, _| {
-                        let curve = Divider::new(position, lag, f32::from(bounds.size.width));
-                        if let Err(err) = curve.paint(bounds, &before, after, accent, window) {
-                            tracing::warn!(?err, "failed to paint comparison preview");
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, (), window, _| {
+                                let divider = Divider::new(position, f32::from(bounds.size.width));
+                                if let Err(err) =
+                                    divider.paint(bounds, &before, after, accent, window)
+                                {
+                                    tracing::warn!(?err, "failed to paint comparison preview");
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .when(show_tags, |el| {
+                        el.child(tag(div().left(px(12.0)), "Before", position >= 0.3))
+                            .child(tag(div().right(px(12.0)), "After", position <= 0.7))
+                    }),
             )
-            .when(show_tags, |el| {
-                el.child(tag(div().left(px(12.0)), "Before", position >= 0.3))
-                    .child(tag(div().right(px(12.0)), "After", position <= 0.7))
-            })
+            // Render the circular grip outside `.overflow_hidden()` so it is never clipped in half
+            // when dragged or flicked to 0% or 100%.
             .child(
                 div()
                     .absolute()
@@ -230,62 +238,27 @@ fn tag(pill: gpui::Div, label: &'static str, visible: bool) -> impl IntoElement 
 #[derive(Clone, Copy)]
 struct Divider {
     x: f32,
-    bend: f32,
 }
 
 impl Divider {
-    fn new(position: f32, lag: f32, width: f32) -> Self {
+    fn new(position: f32, width: f32) -> Self {
         Self {
             x: position * width,
-            bend: (lag * width * 0.5).clamp(-9.0, 9.0),
         }
     }
 
-    // Quadratic Bézier with endpoints x - bend and control point x + bend.
-    // The control point is at half height, so its parameter is simply y / height.
-    fn edge(self, t: f32) -> f32 {
-        self.x - self.bend * (2.0 * t - 1.0).powi(2)
-    }
-
-    /// GPUI masks are rectangular. Group device rows with the same rounded
-    /// edge into one clip, at most 2 * ceil(abs(bend) * scale) + 1 bands.
-    /// Both layers always use full image bounds, avoiding resampling seams.
-    fn masks(self, bounds: Bounds<Pixels>, scale: f32, mut emit: impl FnMut(Bounds<Pixels>)) {
+    /// Single crisp vertical clip mask (at most 2 `paint_image` calls total per frame).
+    fn clip_mask(self, bounds: Bounds<Pixels>, scale: f32) -> Option<Bounds<Pixels>> {
         let left = f32::from(bounds.left()) * scale;
-        let top = (f32::from(bounds.top()) * scale).round() as i32;
-        let bottom = (f32::from(bounds.bottom()) * scale).round() as i32;
-        if bottom <= top {
-            return;
+        let edge_px = (left + self.x * scale).round();
+        if edge_px <= left {
+            return None;
         }
-
-        let edge = |row: i32| {
-            let t = ((row - top) as f32 + 0.5) / (bottom - top) as f32;
-            (left + self.edge(t) * scale).round() as i32
-        };
-        let mut start = top;
-        let mut right = edge(top);
-        let mut band = |end: i32, x: i32| {
-            if x as f32 > left {
-                emit(Bounds::from_corners(
-                    point(bounds.left(), px(start as f32 / scale)),
-                    point(
-                        px(x as f32 / scale).min(bounds.right()),
-                        px(end as f32 / scale),
-                    ),
-                ));
-            }
-            start = end;
-        };
-        if self.bend != 0.0 {
-            for row in top + 1..bottom {
-                let next = edge(row);
-                if next != right {
-                    band(row, right);
-                    right = next;
-                }
-            }
-        }
-        band(bottom, right);
+        let right = px(edge_px / scale).min(bounds.right());
+        Some(Bounds::from_corners(
+            point(bounds.left(), bounds.top()),
+            point(right, bounds.bottom()),
+        ))
     }
 
     fn paint(
@@ -298,22 +271,17 @@ impl Divider {
     ) -> gpui::Result<()> {
         let corners = gpui::Corners::all(px(6.0));
         window.paint_image(bounds, bounds, corners, after, 0, false)?;
-        let mut result = Ok(());
-        self.masks(bounds, window.scale_factor(), |mask| {
-            if result.is_ok() {
-                result = window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-                    window.paint_image(bounds, bounds, corners, Arc::clone(before), 0, false)
-                });
-            }
-        });
-        result?;
+        if let Some(mask) = self.clip_mask(bounds, window.scale_factor()) {
+            window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+                window.paint_image(bounds, bounds, corners, Arc::clone(before), 0, false)
+            })?;
+        }
 
-        let end_x = bounds.left() + px(self.edge(0.0));
-        let control = point(bounds.left() + px(self.x + self.bend), bounds.center().y);
-        for (width, alpha) in [(12.0, 0.07), (7.0, 0.18), (2.0, 1.0)] {
+        let line_x = bounds.left() + px(self.x);
+        for (width, alpha) in [(10.0, 0.08), (5.0, 0.18), (2.0, 1.0)] {
             let mut line = PathBuilder::stroke(px(width));
-            line.move_to(point(end_x, bounds.top()));
-            line.curve_to(point(end_x, bounds.bottom()), control);
+            line.move_to(point(line_x, bounds.top()));
+            line.line_to(point(line_x, bounds.bottom()));
             window.paint_path(line.build()?, accent.opacity(alpha));
         }
         Ok(())
@@ -416,41 +384,17 @@ mod tests {
     }
 
     #[test]
-    fn masks_follow_the_quadratic_without_gaps_at_multiple_display_scales() {
+    fn straight_clip_mask_aligns_to_device_pixels_and_endpoints() {
         let bounds = Bounds::new(point(px(-20.0), px(12.0)), size(px(360.0), px(240.0)));
         for scale in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
-            for lag in [-1.0, -0.01, 0.0, 0.01, 1.0] {
-                let curve = Divider::new(0.5, lag, 360.0);
-                assert!(curve.bend.abs() <= 9.0);
-                let mut y = (12.0 * scale) as i32;
-                let mut bands = 0;
-                curve.masks(bounds, scale, |mask| {
-                    bands += 1;
-                    assert_eq!((f32::from(mask.top()) * scale).round() as i32, y);
-                    let bottom = (f32::from(mask.bottom()) * scale).round() as i32;
-                    for row in y..bottom {
-                        let t = ((row as f32 + 0.5) / scale - 12.0) / 240.0;
-                        let end = 160.0 - curve.bend;
-                        let control = 160.0 + curve.bend;
-                        let expected =
-                            end * (1.0 - t).powi(2) + 2.0 * control * t * (1.0 - t) + end * t * t;
-                        assert!((f32::from(mask.right()) - expected).abs() * scale <= 0.501);
-                    }
-                    y = bottom;
-                });
-                assert_eq!(y, (252.0 * scale) as i32);
-                assert!(bands <= 2 * (curve.bend.abs() * scale).ceil() as i32 + 1);
-            }
+            let mask = Divider::new(0.5, 360.0).clip_mask(bounds, scale).unwrap();
+            assert_eq!(mask.top(), bounds.top());
+            assert_eq!(mask.bottom(), bounds.bottom());
+            assert!((f32::from(mask.right()) - 160.0).abs() * scale <= 0.501);
         }
-    }
 
-    #[test]
-    fn at_rest_the_original_can_be_fully_hidden_or_shown_even_on_narrow_images() {
-        let bounds = Bounds::new(point(px(1.0), px(2.0)), size(px(4.0), px(100.0)));
-        let mut masks = Vec::new();
-        Divider::new(0.0, 0.0, 4.0).masks(bounds, 2.0, |mask| masks.push(mask));
-        assert_eq!(masks, Vec::new());
-        Divider::new(1.0, 0.0, 4.0).masks(bounds, 2.0, |mask| masks.push(mask));
-        assert_eq!(masks, vec![bounds]);
+        let narrow = Bounds::new(point(px(1.0), px(2.0)), size(px(4.0), px(100.0)));
+        assert_eq!(Divider::new(0.0, 4.0).clip_mask(narrow, 2.0), None);
+        assert_eq!(Divider::new(1.0, 4.0).clip_mask(narrow, 2.0), Some(narrow));
     }
 }

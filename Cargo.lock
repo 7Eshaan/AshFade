@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3223,12 +3223,10 @@ dependencies = [
  "gpui_platform",
  "image",
  "kakusu-core",
- "kakusu-live",
  "kakusu-ocr",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "objc2-core-video",
  "objc2-foundation 0.3.2",
  "serde",
  "toml 1.2.3+spec-1.1.0",
@@ -3241,14 +3239,13 @@ dependencies = [
 
 [[package]]
 name = "kakusu-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "arboard",
  "clap",
  "image",
  "kakusu-core",
- "kakusu-live",
  "kakusu-ocr",
  "serde",
  "serde_json",
@@ -3259,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aho-corasick",
  "criterion",
@@ -3275,25 +3272,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "kakusu-live"
-version = "0.4.0"
-dependencies = [
- "cc",
- "image",
- "kakusu-core",
- "objc2-core-foundation",
- "objc2-core-video",
- "serde",
-]
-
-[[package]]
 name = "kakusu-ocr"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "image",
  "kakusu-core",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "ocrs",
  "rten",
@@ -7581,7 +7567,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "hex",

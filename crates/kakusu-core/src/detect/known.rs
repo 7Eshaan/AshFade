@@ -42,8 +42,6 @@ static PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
         "whsec_",
         "sk_",
         "rk_",
-        "sk ",
-        "rk ",
         "sk-ant-",
         "sk-proj-",
         "sk-svcacct-",
@@ -69,12 +67,12 @@ static PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
         "SG.",
         "SK",
         "eyJ",
-        "BEGIN ",
+        "PRIVATE KEY-----",
     ])
     .expect("valid static prefilter patterns")
 });
 
-/// Case-insensitive prefilter for HTTP headers, webhooks, and connection string keys.
+/// Case-insensitive prefilter for HTTP headers, webhooks, OCR-spaced Stripe keys, and Azure keys.
 static CI_PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::builder()
         .ascii_case_insensitive(true)
@@ -83,8 +81,14 @@ static CI_PREFILTER: LazyLock<AhoCorasick> = LazyLock::new(|| {
             "rklive",
             "skiive",
             "rkiive",
+            "sk live",
+            "rk live",
+            "sk iive",
+            "rk iive",
             "sktest",
             "rktest",
+            "sk test",
+            "rk test",
             "bearer",
             "authorization",
             "api-key",
@@ -247,23 +251,23 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             "DigitalOcean API token (`do[por]_v1_`)",
             1,
         ),
-        // Google API keys & OAuth credentials
+        // Google API keys & OAuth credentials (no trailing `\b` because `-` is valid at the end)
         (
-            r"\b(AIza[0-9A-Za-z_-]{35})\b",
+            r"\b(AIza[0-9A-Za-z_-]{35})",
             SecretKind::ApiKey,
             Confidence::High,
             "Google API key (`AIza` + 35 chars)",
             1,
         ),
         (
-            r"\b(GOCSPX-[A-Za-z0-9_-]{24,48})\b",
+            r"\b(GOCSPX-[A-Za-z0-9_-]{24,48})",
             SecretKind::Token,
             Confidence::High,
             "Google OAuth client secret (`GOCSPX-`)",
             1,
         ),
         (
-            r"\b(ya29\.[A-Za-z0-9._-]{30,256})\b",
+            r"\b(ya29\.[A-Za-z0-9._-]{30,256})",
             SecretKind::Token,
             Confidence::High,
             "Google OAuth access token (`ya29.`)",
@@ -287,7 +291,7 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
         ),
         // SendGrid API keys
         (
-            r"\b(SG\.[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{32,64})\b",
+            r"\b(SG\.[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{32,64})",
             SecretKind::ApiKey,
             Confidence::High,
             "SendGrid API key (`SG.`)",
@@ -301,17 +305,9 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
             "Twilio API key (`SK` + 32 hex chars)",
             1,
         ),
-        // Discord bot tokens
-        (
-            r"\b([MN][A-Za-z0-9]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{25,40})\b",
-            SecretKind::Token,
-            Confidence::High,
-            "Discord bot token",
-            1,
-        ),
         // JSON Web Tokens (JWT)
         (
-            r"\b(eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})\b",
+            r"\b(eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})",
             SecretKind::Token,
             Confidence::High,
             "JSON Web Token (JWT `eyJ...`)",
@@ -372,8 +368,13 @@ static RULES: LazyLock<Vec<KnownRule>> = LazyLock::new(|| {
         .collect()
 });
 
+static DISCORD_BOT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b([MN][A-Za-z0-9]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{25,40})")
+        .expect("valid Discord bot token regex")
+});
+
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:((?:Proxy-)?Authorization[ \t]*:\s*(?:Bearer|Basic|Token|ApiKey))\s+|(?:x-api-key|api-key)[ \t]*:[ \t]*)([A-Za-z0-9._~+/?=!#%&*^@-][A-Za-z0-9._~+/?=!#$%&*^@:-]{5,})")
+    Regex::new(r"(?i)\b(?:((?:Proxy-)?Authorization[ \t]*:[ \t]*(?:Bearer|Basic|Token|ApiKey))[ \t]+|(?:x-api-key|api-key)[ \t]*:[ \t]*)([A-Za-z0-9._~+/?=!#%&*^@-][A-Za-z0-9._~+/?=!#$%&*^@:-]{5,})")
         .expect("valid HTTP credential header regex")
 });
 
@@ -381,9 +382,10 @@ fn detect_headers(text: &str, matches: &mut Vec<TextMatch>) {
     for caps in HEADER.captures_iter(text) {
         let Some(value) = caps.get(2) else { continue };
         let short = value.len() < 12;
-        let basic = caps
-            .get(1)
-            .is_some_and(|h| h.as_str().to_ascii_lowercase().ends_with("basic"));
+        let basic = caps.get(1).is_some_and(|h| {
+            let s = h.as_str();
+            s.len() >= 5 && s[s.len() - 5..].eq_ignore_ascii_case("basic")
+        });
         if super::context::is_placeholder_value(value.as_str())
             || (short && !basic && !value.as_str().bytes().any(|b| b.is_ascii_digit()))
         {
@@ -451,7 +453,14 @@ fn detect_wrapped(text: &str, matches: &mut Vec<TextMatch>) {
             .rsplit([' ', '\t', '=', ':', '"', '\''])
             .next()
             .unwrap_or_default();
-        if !(6..=256).contains(&first.len()) || PREFILTER.find(first).is_none_or(|m| m.start() != 0)
+        if !(6..=256).contains(&first.len())
+            || PREFILTER.find(first).is_none_or(|m| m.start() != 0)
+            || RULES.iter().any(|rule| {
+                rule.regex
+                    .captures(first)
+                    .and_then(|c| c.get(rule.capture_group))
+                    .is_some_and(|m| m.range() == (0..first.len()))
+            })
         {
             continue;
         }
@@ -461,7 +470,9 @@ fn detect_wrapped(text: &str, matches: &mut Vec<TextMatch>) {
         for row in text[start..].split_inclusive('\n').take(3) {
             let part = row.trim();
             if !(4..=256).contains(&part.len())
-                || PREFILTER.find(part).is_some_and(|m| m.start() == 0)
+                || PREFILTER
+                    .find(part)
+                    .is_some_and(|m| m.start() == 0 && (m.end() - m.start()) >= 4)
                 || !(part.bytes().any(|b| b.is_ascii_digit())
                     || part.bytes().all(|b| b.is_ascii_uppercase())
                     || (part.len() >= 12 && part.bytes().any(|b| b.is_ascii_uppercase())))
@@ -501,24 +512,43 @@ impl Detector for KnownFormatDetector {
     }
 
     fn detect(&self, text: &str, _preset: Preset) -> Vec<TextMatch> {
-        // Discord tokens don't share a fixed prefix, so check prefilters OR dot-separated base64.
-        let has_prefix = PREFILTER.find(text).is_some() || CI_PREFILTER.find(text).is_some();
+        let has_prefix = PREFILTER.find(text).is_some();
+        let has_ci_prefix = CI_PREFILTER.find(text).is_some();
         let maybe_discord = text.contains('.');
-        if !has_prefix && !maybe_discord {
+        if !has_prefix && !has_ci_prefix && !maybe_discord {
             return Vec::new();
         }
 
         let mut matches = Vec::new();
-        detect_headers(text, &mut matches);
-        detect_wrapped(text, &mut matches);
-        for rule in RULES.iter() {
-            for caps in rule.regex.captures_iter(text) {
-                if let Some(m) = caps.get(rule.capture_group) {
+        if has_ci_prefix {
+            detect_headers(text, &mut matches);
+        }
+        if has_prefix {
+            detect_wrapped(text, &mut matches);
+        }
+        if has_prefix || has_ci_prefix {
+            for rule in RULES.iter() {
+                for caps in rule.regex.captures_iter(text) {
+                    if let Some(m) = caps.get(rule.capture_group) {
+                        matches.push(TextMatch {
+                            span: m.range(),
+                            kind: rule.kind,
+                            confidence: rule.confidence,
+                            reason: rule.reason.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        // Discord bot tokens lack a fixed prefix; run only their single regex when `.` is present.
+        if maybe_discord {
+            for caps in DISCORD_BOT_RE.captures_iter(text) {
+                if let Some(m) = caps.get(1) {
                     matches.push(TextMatch {
                         span: m.range(),
-                        kind: rule.kind,
-                        confidence: rule.confidence,
-                        reason: rule.reason.to_string(),
+                        kind: SecretKind::Token,
+                        confidence: Confidence::High,
+                        reason: "Discord bot token".into(),
                     });
                 }
             }

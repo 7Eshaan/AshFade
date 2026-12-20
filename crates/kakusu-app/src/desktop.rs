@@ -6,9 +6,11 @@
 //! starts the platform event loop). Failures on headless/restricted environments degrade
 //! gracefully without breaking the desktop app.
 
+use std::sync::Arc;
+
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 /// Number of smooth frames in the continuous menu bar scanning sweep animation.
@@ -26,8 +28,6 @@ pub(crate) enum DesktopEvent {
     CaptureScreen,
     /// Toggle opt-in Auto-Watch clipboard mode.
     ToggleAutoWatch,
-    #[cfg(target_os = "macos")]
-    Live(crate::live::Action),
     /// Quit Kakusu cleanly.
     Quit,
 }
@@ -36,13 +36,6 @@ pub(crate) enum DesktopEvent {
 pub(crate) struct DesktopBridge {
     tray: Option<TrayIcon>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
-    capture_hotkey_id: Option<u32>,
-    #[cfg(target_os = "macos")]
-    live: Vec<(MenuId, Option<u32>, crate::live::Action)>,
-    menu_show_id: MenuId,
-    menu_capture_id: MenuId,
-    menu_autowatch_id: MenuId,
-    menu_quit_id: MenuId,
     autowatch_item: CheckMenuItem,
     idle_icon: Option<Icon>,
     watching_icon: Option<Icon>,
@@ -51,8 +44,13 @@ pub(crate) struct DesktopBridge {
 }
 
 impl DesktopBridge {
-    /// Attempts to initialize the system tray and global capture hotkey (`Cmd/Ctrl+Shift+6`).
-    pub(crate) fn init(initial_auto_watch: bool) -> Self {
+    /// Initializes the system tray, global capture hotkey (`Cmd/Ctrl+Shift+6`), and push-based
+    /// event handlers (zero polling / 0 Hz idle).
+    pub(crate) fn init(
+        initial_auto_watch: bool,
+        on_event: impl Fn(DesktopEvent) + Send + Sync + 'static,
+    ) -> Self {
+        let emit: Arc<dyn Fn(DesktopEvent) + Send + Sync> = Arc::new(on_event);
         let menu = Menu::new();
         let show_item = MenuItem::new("Open Kakusu", true, None);
         let capture_item = MenuItem::new(
@@ -77,43 +75,39 @@ impl DesktopBridge {
         let _ = menu.append(&capture_item);
         let _ = menu.append(&autowatch_item);
         let (hotkey_manager, capture_hotkey_id) = register_capture_hotkey();
-        #[cfg(target_os = "macos")]
-        let live = {
-            use crate::live::Action;
-            [
-                ("Live Shield…", None, Action::Show),
-                (
-                    "Start / Stop Shield",
-                    Some((Code::Digit7, "⌘⇧7")),
-                    Action::Toggle,
-                ),
-                (
-                    "Emergency Blackout",
-                    Some((Code::Digit8, "⌘⇧8")),
-                    Action::Blackout,
-                ),
-                (
-                    "Protected Preview",
-                    Some((Code::Digit9, "⌘⇧9")),
-                    Action::Preview,
-                ),
-            ]
-            .into_iter()
-            .map(|(title, key, action)| {
-                let mut label = title.to_string();
-                let id = key.and_then(|(code, hint)| {
-                    let hotkey = HotKey::new(Some(Modifiers::META | Modifiers::SHIFT), code);
-                    hotkey_manager.as_ref()?.register(hotkey).ok()?;
-                    label = format!("{title} ({hint})");
-                    Some(hotkey.id())
-                });
-                let item = MenuItem::new(label, true, None);
-                let _ = menu.append(&item);
-                (item.id().clone(), id, action)
-            })
-            .collect()
-        };
         let _ = menu.append(&quit_item);
+
+        // Register OS push callbacks so tray/hotkey delivery requires zero background polling.
+        {
+            let emit = Arc::clone(&emit);
+            MenuEvent::set_event_handler(Some(Arc::new(move |ev: MenuEvent| {
+                if ev.id == menu_show_id {
+                    emit(DesktopEvent::ShowWindow);
+                } else if ev.id == menu_capture_id {
+                    emit(DesktopEvent::CaptureScreen);
+                } else if ev.id == menu_autowatch_id {
+                    emit(DesktopEvent::ToggleAutoWatch);
+                } else if ev.id == menu_quit_id {
+                    emit(DesktopEvent::Quit);
+                }
+            })));
+        }
+        {
+            let emit = Arc::clone(&emit);
+            TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+                if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
+                    emit(DesktopEvent::ShowWindow);
+                }
+            }));
+        }
+        {
+            let emit = Arc::clone(&emit);
+            GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+                if ev.state == HotKeyState::Pressed && Some(ev.id) == capture_hotkey_id {
+                    emit(DesktopEvent::CaptureScreen);
+                }
+            }));
+        }
 
         // Pre-render all Retina 44x44 menu bar frames once at startup for zero-allocation swaps.
         let idle_icon = build_shutter_icon(false, None).ok();
@@ -145,64 +139,14 @@ impl DesktopBridge {
         set_macos_dock_icon();
 
         Self {
-            #[cfg(target_os = "macos")]
-            live,
             tray,
             _hotkey_manager: hotkey_manager,
-            capture_hotkey_id,
-            menu_show_id,
-            menu_capture_id,
-            menu_autowatch_id,
-            menu_quit_id,
             autowatch_item,
             idle_icon,
             watching_icon,
             scan_frames,
             success_frames,
         }
-    }
-
-    /// Drains any pending tray menu, tray click, or global hotkey events non-blockingly.
-    pub(crate) fn poll_events(&self) -> Vec<DesktopEvent> {
-        let mut events = Vec::new();
-
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            #[cfg(target_os = "macos")]
-            if let Some((_, _, action)) = self.live.iter().find(|(id, _, _)| ev.id == *id) {
-                events.push(DesktopEvent::Live(*action));
-            }
-            if ev.id == self.menu_show_id {
-                events.push(DesktopEvent::ShowWindow);
-            } else if ev.id == self.menu_capture_id {
-                events.push(DesktopEvent::CaptureScreen);
-            } else if ev.id == self.menu_autowatch_id {
-                events.push(DesktopEvent::ToggleAutoWatch);
-            } else if ev.id == self.menu_quit_id {
-                events.push(DesktopEvent::Quit);
-            }
-        }
-
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
-                events.push(DesktopEvent::ShowWindow);
-            }
-        }
-
-        while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-            #[cfg(target_os = "macos")]
-            if ev.state == HotKeyState::Pressed
-                && let Some((_, _, action)) = self.live.iter().find(|(_, id, _)| *id == Some(ev.id))
-            {
-                events.push(DesktopEvent::Live(*action));
-            }
-            if ev.state == HotKeyState::Pressed && Some(ev.id) == self.capture_hotkey_id {
-                events.push(DesktopEvent::CaptureScreen);
-            }
-        }
-
-        #[cfg(target_os = "macos")]
-        prioritize_blackout(&mut events);
-        events
     }
 
     /// Sets the tray icon to its resting state (plain idle or Auto-Watch jade-armed badge)
@@ -655,28 +599,5 @@ fn set_macos_dock_icon() {
     // SAFETY: Called on the main thread (verified by `MainThreadMarker`) with a valid `NSImage`.
     unsafe {
         app.setApplicationIconImage(Some(&image));
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn prioritize_blackout(events: &mut Vec<DesktopEvent>) {
-    use crate::live::Action;
-    if events.contains(&DesktopEvent::Live(Action::Blackout)) {
-        events.retain(|e| !matches!(e, DesktopEvent::Live(Action::Toggle | Action::Blackout)));
-        events.insert(0, DesktopEvent::Live(Action::Blackout));
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-#[test]
-fn blackout_dominates_both_event_orders() {
-    use crate::live::Action::{Blackout, Toggle};
-    use DesktopEvent::{Live, ShowWindow};
-    for mut events in [
-        vec![Live(Toggle), ShowWindow, Live(Blackout)],
-        vec![ShowWindow, Live(Blackout), Live(Toggle)],
-    ] {
-        prioritize_blackout(&mut events);
-        assert_eq!(events, vec![Live(Blackout), ShowWindow]);
     }
 }

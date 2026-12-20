@@ -8,7 +8,7 @@ use super::{Confidence, SecretKind, TextMatch, context::is_placeholder_value};
 static COOKIE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:set-)?cookie[ \t]*:[ \t]*").unwrap());
 static SESSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)^_?(?:_(?:secure|host)-)?(?:[a-z0-9_.-]+[._-])?(?:sid|(?:j|php|asp\.net_)?session(?:[._-]?(?:id|token|key))?|connect\.sid|auth(?:[_-]?token)?|(?:access|refresh|id)[_-]?token|jwt)[ \t]*=[ \t]*["']?([^;"'\s]+)"#).unwrap()
+    Regex::new(r#"(?i)^_?(?:_(?:secure|host)-)?(?:[a-z0-9_.-]+[._-])?(?:sid|(?:j|php|asp\.net_)?session(?:[._-]?(?:id|token|key))?|connect\.sid|auth(?:[_-]?token)?|(?:access|refresh|id)[_-]?token|jwt)[ \t]*=[ \t]*["']?([^;"'\s]{4,})"#).unwrap()
 });
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:backup|recovery|emergency)[ _-]+codes?\b[ \t:=-]*").unwrap()
@@ -16,6 +16,26 @@ static HEADING: LazyLock<Regex> = LazyLock::new(|| {
 static CODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?:[A-Za-z0-9]{4,6}[- ][A-Za-z0-9]{4,6}|[A-Za-z0-9]{8,12})\b").unwrap()
 });
+
+fn is_cookie_attribute_or_noise(val: &str) -> bool {
+    const ATTRS: &[&str] = &[
+        "secure",
+        "httponly",
+        "samesite",
+        "path",
+        "domain",
+        "max-age",
+        "expires",
+        "partitioned",
+        "priority",
+        "deleted",
+        "expired",
+    ];
+    let core = val.trim_end_matches(';');
+    ATTRS.iter().any(|a| core.eq_ignore_ascii_case(a))
+        || core.starts_with('/')
+        || is_placeholder_value(core)
+}
 
 fn push(matches: &mut Vec<TextMatch>, span: Range<usize>, reason: &str) {
     matches.push(TextMatch {
@@ -27,16 +47,18 @@ fn push(matches: &mut Vec<TextMatch>, span: Range<usize>, reason: &str) {
 }
 
 pub(super) fn detect(text: &str, matches: &mut Vec<TextMatch>) {
+    let has_cookie_cue = text.contains(':');
     let mut offset = 0;
     let mut remaining = 0;
     for line in text.split_inclusive('\n') {
-        if let Some(header) = COOKIE.find(line) {
+        if has_cookie_cue && let Some(header) = COOKIE.find(line) {
             let mut pos = offset + header.end();
             for entry in line[header.end()..].split(';') {
                 let item = entry.trim_start();
                 if let Some(value) = SESSION.captures(item).and_then(|c| c.get(1))
-                    && !is_placeholder_value(value.as_str())
                     && !value.as_str().starts_with('$')
+                    && !is_cookie_attribute_or_noise(value.as_str())
+                    && !value.as_str().trim_end_matches('=').contains('=')
                 {
                     let start = pos + entry.len() - item.len() + value.start();
                     push(matches, start..start + value.len(), "Session cookie value");
@@ -61,11 +83,17 @@ pub(super) fn detect(text: &str, matches: &mut Vec<TextMatch>) {
         let before = matches.len();
         let mut last = 0;
         for code in CODE.find_iter(content) {
-            if !content[last..code.start()]
-                .trim_matches([' ', '\t', '-', '•', ','])
-                .is_empty()
-                || !code.as_str().bytes().any(|b| b.is_ascii_digit())
-            {
+            let gap = content[last..code.start()].trim_matches([' ', '\t', '-', '•', '*', ',']);
+            // Allow optional numbered-list prefix (`1.` / `12)`) before the first code on a row.
+            let gap_ok = gap.is_empty()
+                || (last == 0
+                    && gap.ends_with(['.', ')'])
+                    && gap[..gap.len() - 1].bytes().all(|b| b.is_ascii_digit())
+                    && gap.len() <= 3);
+            let s = code.as_str();
+            let looks_like_code = s.bytes().any(|b| b.is_ascii_digit())
+                || (s.contains('-') && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'-'));
+            if !gap_ok || !looks_like_code {
                 break;
             }
             push(
@@ -99,7 +127,9 @@ mod tests {
         assert_eq!(detected(text), ["fake1234", "demo.ABC+12==", "demo%40xyz"]);
         assert_eq!(ContextDetector.detect(text, Preset::Minimal), Vec::new());
         assert_eq!(
-            detected("sid=visible\nCookie: theme=dark; session=redacted; sid=$VAR"),
+            detected(
+                "sid=visible\nCookie: theme=dark; session=redacted; sid=$VAR\nSet-Cookie: __Host-session=   Secure; HttpOnly\nCookie: sid=   theme=dark"
+            ),
             Vec::<&str>::new()
         );
     }

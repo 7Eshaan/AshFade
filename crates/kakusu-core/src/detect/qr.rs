@@ -22,22 +22,31 @@ pub fn detect_qr_codes(image: &RgbImage, padding_px: u32) -> Vec<Detection> {
     let pad = padding_px.max(6);
     let mut found = Vec::new();
 
-    scan_luminance(image, false, pad, &mut found);
-    scan_luminance(image, true, pad, &mut found);
+    // Compute luminance once linearly (fast bitshift, zero bounds checks) and invert in-place
+    // for the dark-mode pass instead of computing 2x per-pixel `get_pixel` + integer division.
+    let mut luma: Vec<u8> = image
+        .as_raw()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8) as u8)
+        .collect();
+
+    scan_luma_buffer(&luma, width, height, pad, &mut found);
+    for px in &mut luma {
+        *px = !*px;
+    }
+    scan_luma_buffer(&luma, width, height, pad, &mut found);
 
     deduplicate_qr_boxes(found)
 }
 
-fn scan_luminance(image: &RgbImage, invert: bool, pad: u32, out: &mut Vec<Detection>) {
-    let (width, height) = image.dimensions();
+const GENERIC_QR_REASON: &str = "QR code (potential auth token or secret)";
+
+fn scan_luma_buffer(luma: &[u8], width: u32, height: u32, pad: u32, out: &mut Vec<Detection>) {
+    let w = width as usize;
     let mut prepared =
-        rqrr::PreparedImage::prepare_from_greyscale(width as usize, height as usize, |x, y| {
-            let rgb = image.get_pixel(x as u32, y as u32).0;
-            let luma =
-                ((u32::from(rgb[0]) * 299 + u32::from(rgb[1]) * 587 + u32::from(rgb[2]) * 114)
-                    / 1000) as u8;
-            if invert { 255 - luma } else { luma }
-        });
+        rqrr::PreparedImage::prepare_from_greyscale(w, height as usize, |x, y| luma[y * w + x]);
 
     for grid in prepared.detect_grids() {
         let Some(rect) = bounds_to_bbox(&grid.bounds, pad, width, height) else {
@@ -46,7 +55,7 @@ fn scan_luminance(image: &RgbImage, invert: bool, pad: u32, out: &mut Vec<Detect
 
         let reason = match grid.decode() {
             Ok((_meta, content)) => classify_qr_payload(&content),
-            Err(_) => "QR code (potential auth token or secret)",
+            Err(_) => GENERIC_QR_REASON,
         };
 
         out.push(Detection {
@@ -97,15 +106,20 @@ fn classify_qr_payload(payload: &str) -> &'static str {
 
 fn deduplicate_qr_boxes(mut detections: Vec<Detection>) -> Vec<Detection> {
     let mut merged: Vec<Detection> = Vec::with_capacity(detections.len());
-    for det in detections.drain(..) {
-        if let Some(existing) = merged
-            .iter_mut()
-            .find(|e| boxes_intersect(e.rect, det.rect))
-        {
-            existing.rect = existing.rect.union(det.rect);
-        } else {
-            merged.push(det);
+    for mut det in detections.drain(..) {
+        let mut idx = 0;
+        while idx < merged.len() {
+            if boxes_intersect(merged[idx].rect, det.rect) {
+                let existing = merged.swap_remove(idx);
+                det.rect = existing.rect.union(det.rect);
+                if det.reason == GENERIC_QR_REASON && existing.reason != GENERIC_QR_REASON {
+                    det.reason = existing.reason;
+                }
+            } else {
+                idx += 1;
+            }
         }
+        merged.push(det);
     }
     merged.sort_by_key(|d| (d.rect.y, d.rect.x));
     merged

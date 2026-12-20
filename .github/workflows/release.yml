@@ -13,8 +13,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify-tag:
+    name: Verify Release Tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Cargo.toml workspace version matches git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          expected_ver="${tag#v}"
+          cargo_ver="$(awk -F'"' '/^\[workspace\.package\]/{in_pkg=1;next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          echo "git tag: ${tag}, workspace version: ${cargo_ver}"
+          if [ "${cargo_ver}" != "${expected_ver}" ]; then
+            echo "error: tag ${tag} does not match Cargo.toml workspace version ${cargo_ver}" >&2
+            exit 1
+          fi
+
   build-release:
     name: Release (${{ matrix.target }})
+    needs: verify-tag
     strategy:
       fail-fast: false
       matrix:
@@ -119,10 +139,11 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/kakusu-app.exe" "$standaloneExe"
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE "$stage/"
           Compress-Archive -Path $stage -DestinationPath "$stage.zip"
-          $zipHash = (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower()
-          "$zipHash  $stage.zip" | Out-File -Encoding ascii "$stage.zip.sha256"
-          $exeHash = (Get-FileHash "$standaloneExe" -Algorithm SHA256).Hash.ToLower()
-          "$exeHash  $standaloneExe" | Out-File -Encoding ascii "$standaloneExe.sha256"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $zipHash = (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path $PWD "$stage.zip.sha256"), "$zipHash  $stage.zip`n", $utf8NoBom)
+          $exeHash = (Get-FileHash "$standaloneExe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path $PWD "$standaloneExe.sha256"), "$exeHash  $standaloneExe`n", $utf8NoBom)
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -144,7 +165,7 @@ jobs:
           merge-multiple: true
       - name: Combine SHA-256 checksums
         run: |
-          cat dist/*.sha256 > dist/SHA256SUMS.txt
+          LC_ALL=C cat dist/*.sha256 | tr -d '\r' | sort -k2 > dist/SHA256SUMS.txt
           rm -f dist/*.sha256
       - uses: softprops/action-gh-release@v2
         with:

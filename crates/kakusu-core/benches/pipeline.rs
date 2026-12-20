@@ -7,7 +7,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use image::{Rgb, RgbImage};
 use kakusu_core::{
     BBox, Confidence, Detection, Preset, RedactionStyle, Region, SecretKind, default_detectors,
-    encode_clean_png, redact_in_place,
+    detect_qr_codes, encode_clean_png, redact_in_place,
 };
 
 const SAMPLE_DOC: &str = "\
@@ -110,6 +110,29 @@ fn bench_redaction_and_png(c: &mut Criterion) {
             let png = encode_clean_png(black_box(&base_1080p)).expect("encode PNG");
             black_box(png.len())
         });
+    });
+
+    // Textured 1080p screenshot (synthetic UI rows + gradients) for realistic PNG & QR timings.
+    let mut textured_1080p = RgbImage::new(1920, 1080);
+    for (x, y, px) in textured_1080p.enumerate_pixels_mut() {
+        let band = ((y / 28) % 2) as u8 * 8;
+        let glyph = u8::from((x % 11 < 6) && (y % 28 > 8) && (y % 28 < 22)) * 90;
+        *px = Rgb([
+            (18 + band + glyph).wrapping_add((x >> 4) as u8 & 7),
+            (20 + band + glyph).wrapping_add((y >> 4) as u8 & 7),
+            26 + band + (glyph >> 1),
+        ]);
+    }
+
+    c.bench_function("encode/clean_png_1080p_textured", |b| {
+        b.iter(|| {
+            let png = encode_clean_png(black_box(&textured_1080p)).expect("encode PNG");
+            black_box(png.len())
+        });
+    });
+
+    c.bench_function("detect/qr_1080p", |b| {
+        b.iter(|| black_box(detect_qr_codes(black_box(&textured_1080p), 4).len()));
     });
 }
 

@@ -26,7 +26,7 @@
 
 ## Real-World Examples
 
-Every output below was produced directly by the offline `kakusu` v0.3.0 binary (using clearly fake test credentials).
+Every output below was produced directly by the offline `kakusu` binary (using clearly fake test credentials).
 
 ### 1. Terminal & `.env` Secrets (Values Hidden, Keys & `127.0.0.1` Preserved)
 <img src="assets/demo/hero_before_after.png" alt="Terminal .env before and after irreversible Blur redaction in 128 ms" width="100%" />
@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 
 - On macOS, installs the `kakusu` CLI to `~/.local/bin` and **`Kakusu.app`** (with custom icon) into `/Applications/Kakusu.app`.
 - On Linux, installs `kakusu` and `kakusu-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.4.0` to pin a specific tag.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.5.0` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
@@ -127,13 +127,13 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `⌘O` / `Ctrl+O` | Open image file |
 | `⌘⇧6` / `Ctrl+Shift+6` | Multi-monitor interactive crosshair region-selection capture (`Enter` for full screen, `Esc` to cancel) |
 | `⌘+` / `⌘-` / `⌘0` | Zoom in / out / fit (`Cmd/Ctrl + Scroll` to zoom, scroll or middle-drag to pan) |
-| `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR and barcode toggles, Regional PII packs, padding, Allowlist) |
+| `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, OCR engine, Regional PII packs, padding, Allowlist) |
 | `Esc` | Close Settings, cancel a drag, or finish review and fit the image. Outside review, clear the image, then press again to hide the window. |
 | `⌘Q` / `Ctrl+Q` | Quit Kakusu |
 
-**Guided review** works in Original and Redacted. Press `J` to start. Use `Space` to compare the selected region before deciding whether to hide it. **Hide all matches** is available when a finding maps to one recognized value. It searches the current OCR text for that exact sequence, including inside longer strings. Different casing or OCR mistakes can leave copies unmatched. Your edits stay with this image through rescans. If Kakusu can’t confidently match a skipped finding after new OCR, it hides that finding again.
+**Guided review** works in Original and Redacted and stays hidden until invoked. Press `J` to start. Use `Space` to compare the selected region before deciding whether to hide it. **Hide all matches** is available when a finding maps to one recognized value. It searches the current OCR text for that exact sequence, including inside longer strings. Different casing or OCR mistakes can leave copies unmatched. Your edits stay with this image through rescans. If Kakusu can’t confidently match a skipped finding after new OCR, it hides that finding again.
 
-**Check PNG** scans the rendered export in memory with your current settings. Use `J` and `K` to inspect possible PNG matches and any skipped source regions that still need review. Press `X` to hide a region, then `V` to check again. This optional check never copies or saves the image. OCR can miss the same text twice, so inspect the full preview before sharing.
+**Check PNG** (`V`) scans the rendered export in memory with your current settings. Use `J` and `K` to inspect possible PNG matches and any skipped source regions that still need review. Press `X` to hide a region, then `V` to check again. This optional check never copies or saves the image. OCR can miss the same text twice, so inspect the full preview before sharing.
 
 **Auto-Watch** is opt-in from the header or tray. When a new clipboard image contains findings, Kakusu tries to replace it with a redacted image. The jade checkmark signals a completed copy. **Auto-Copy on paste** applies only to pasted images. Both recheck the clipboard and active settings before writing. Another app can still change the clipboard between the final check and the write.
 
@@ -141,40 +141,11 @@ kakusu-app screenshot.png   # Open and scan a file directly
 
 **Right-click a text finding** to choose **Skip once** for this image. For a single recognized value, **Always allow** saves that value in plain text in your local `config.toml` and leaves it visible in future scans. You can remove saved exceptions in Settings.
 
-### Live Shield for macOS (v0.4.0+)
-
-Use Kakusu to prepare a window for your recorder, stream or screen-watching agent. **Share only the window named Kakusu — Protected Preview.** A viewer with independent screen access can still see your desktop. Kakusu captures no audio and saves no video.
-
-1. Open **Live Shield** in the desktop header or tray. Allow Screen Recording in System Settings if prompted. Use a Metal-capable Mac with ScreenCaptureKit (macOS 12.3 or newer).
-2. Select a display directly, then choose an app or **All allowed apps**. Review **Blocklist**. Kakusu and Notification Center are excluded. Defaults also exclude several password managers, messaging apps and OBS. Check each app and helper you use. Exclusion can reveal windows behind it.
-3. Choose **Start Shield** or press `⌘⇧7`. Changing the display, application or blocklist keeps shared output black. Use **Check locally** if stopped, inspect the controls monitor, then choose **Share source**.
-4. Drag on the controls monitor to pin a region. Pins drawn in **Main display** mode apply globally. Pins on a named display are additional and follow its display ID. **Remove last** removes a pin in the current scope. Pins use relative positions on the 16∶9 output. Recheck them after moving windows or adjusting displays.
-5. In OBS, use macOS window capture and choose **Kakusu — Protected Preview**. Keep it visible and test blackout in your viewer before going live. Avoid sharing the entire app, controls or display. Check what the viewer shows if the window closes.
-6. Press `⌘⇧8` for emergency blackout. Use **Resume Shield** in controls to release the latch. `⌘⇧9` shows the preview. Stop leaves a black window available for the viewer. **Close preview** removes it.
-
-**Strict mode** holds the last protected image during analysis and publishes the exact frame scanned. It skips intermediate frames under load. Output rate and latency depend on OCR and scene complexity. A failed analysis produces black output. Previously detected areas can stay covered after movement. OCR can still miss secrets, especially small text. Use exclusions and pins for sensitive material. The upper right stays covered for notifications.
-
-**Auto-start** optionally watches an app launch, including when already running at Kakusu startup. It cannot detect recording activity. New applications require a fresh session. Editing pins preserves the capture scope. Changing the OCR engine, regional rules, barcode scanning or effective Shield padding (minimum 8 px) stops the preview until you restart Shield. **Desktop boxes** are optional local hints that can lag or be absent from another app's capture.
-
-### Agent Shield for macOS (v0.4.0+)
-
-A computer-use client can request a protected PNG using the saved Live Shield policy. Set up the source and permissions first. Read stdout as binary.
-
-```sh
-kakusu capture --shield --stdout
-```
-
-For repeated requests and screen coordinates use `kakusu capture --shield --stdio`. See the [integration guide and Python examples](docs/agent-shield.md). The CLI runs independently of the desktop preview. Stop it separately. Agents with independent screen capture, accessibility, file or clipboard access can bypass this protection.
-
 ### CLI (`kakusu`)
 
 ```sh
 # Redact a screenshot (default style: Blur, default preset: Balanced)
 kakusu in.png -o out.png
-
-# Opt into 1D barcode masking independently of QR detection
-kakusu in.png -o out.png --barcodes
-kakusu check --barcodes docs/
 
 # Use native macOS Apple Vision (Neural Engine) from the CLI
 kakusu in.png -o out.png --engine vision
@@ -210,7 +181,7 @@ Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-c
 ```yaml
 repos:
   - repo: https://github.com/7Eshaan/Kakusu
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: kakusu-check
 ```
@@ -222,7 +193,6 @@ Drop a `.kakusu.toml` in your repo root (auto-loaded by `kakusu` and `kakusu che
 ```toml
 preset = "balanced"
 style = "blur"
-detect_barcodes = false  # Set to true to scan for 1D barcodes
 regions = ["india", "us", "eu"]
 
 [allowlist]
@@ -241,9 +211,9 @@ capture_group = 1
 
 ## What It Detects
 
-The CLI and desktop app share detection and localization code. Use the same OCR engine and settings to compare results. File redaction and check default to `ocrs`. Agent Shield uses the desktop engine preference. The CLI rejects invalid custom patterns or missing capture groups with exit code 2. The screenshot editor skips the broken rule and runs the remaining detectors. Live and Agent Shield stop if a rule fails validation.
+The CLI and desktop app share detection and localization code. Use the same OCR engine and settings to compare results. File redaction and `kakusu check` default to `ocrs` for cross-OS determinism. The CLI rejects invalid custom patterns or missing capture groups with exit code `2`; the desktop editor skips only the broken rule and runs the remaining detectors.
 
-On macOS, **Auto** gives Apple Vision 800 ms to become ready and recognize an image. If Vision takes longer or fails, Kakusu scans with offline `ocrs`. Choose **Apple Vision** in Settings or `--engine vision` in the CLI to require Vision. That mode reports a scan failure after a five-second wait. The limits cover waiting for Vision. Image preparation, fallback OCR and detection take additional time.
+On macOS, **Auto** gives Apple Vision up to 2 seconds to recognize an image and automatically falls back to offline `ocrs` if Vision is slow or unavailable. Choosing **Apple Vision** in Settings or `--engine vision` in the CLI requires Vision (5-second warm budget, with a 30-second first-run budget for Apple Neural Engine compilation).
 
 | Category | Examples | Presets |
 |---|---|---|
@@ -252,14 +222,11 @@ On macOS, **Auto** gives Apple Vision 800 ms to become ready and recognize an im
 | **Session and recovery credentials** | Session values in Cookie and Set-Cookie headers, backup and recovery codes under a matching heading | `Balanced`, `Paranoid` |
 | **PII & Host Identity** | Emails, phone numbers, IPv4/IPv6, MAC addresses, **Luhn-validated** credit cards, **mod-97** IBANs, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>` (username only), terminal `user@hostname` prompts, and **consistent username/hostname propagation** across the entire screenshot | `Balanced`, `Paranoid` |
 | **QR Codes** | Standard dark-on-light and inverted dark-mode QR codes (2FA TOTP `otpauth://`, Wi-Fi credentials, payment URIs, embedded auth links) — decoded payloads are never logged or exposed | All |
-| **1D barcodes (opt-in)** | High-contrast horizontal or vertical barcode patterns, including inverted colors. No payload decoding. | All |
-| **Regional packs (opt-in)** | **India** (Aadhaar with **Verhoeff** checksum, PAN, `+91`), **US** (SSA-validated SSN), **EU** (VAT IDs + IBANs) | `Balanced`, `Paranoid` |
+| **Regional packs (opt-in)** | **India** (Aadhaar with **Verhoeff** checksum, PAN, `+91`), **US** (SSA-validated SSN), **EU** (per-country VAT IDs + IBANs) | `Balanced`, `Paranoid` |
 | **Entropy fallback** | High-entropy unknown tokens (Shannon entropy + length + mixed charset heuristics) | `Paranoid` |
-| **Allowlist (never redacted)** | `127.0.0.1`, `0.0.0.0`, `::1`, `localhost`, `example.com/org/net` + custom user tokens/domains | All |
+| **Allowlist (never redacted)** | `127.0.0.1`, `0.0.0.0`, `::1`, `localhost`, `example.com/org/net` + custom user tokens/domains (`--allow`, `--allow-domain`) | All |
 
 Kakusu checks for wrapped credentials, including known token prefixes split across lines. Both OCR engines adjust very low contrast before recognition. Embedded OCR can retry uncertain words using a small enlarged crop.
-
-Enable **Detect 1D barcodes** in Settings or pass `--barcodes`. This optional pattern detector can miss skewed, noisy or cropped codes and can flag striped graphics. Check printed digits separately and draw a manual box if needed.
 
 ---
 
@@ -300,43 +267,41 @@ Kakusu **never samples interior secret pixels** when rendering a redacted region
 
 Measured honestly on Apple Silicon (`aarch64-apple-darwin`, Rust `1.100.1`, `--release` with `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
 
-### Detection coverage
+### Detection coverage (v0.5.0)
 
-The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 18 synthetic screenshots, including wrapped credentials, session cookies, recovery codes, punctuation, faint text, a 1D barcode and JPEG compression. A region passes only if enabled boxes cover every labeled pixel. Both engines also left all 31 marked safe areas visible.
+The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 17 synthetic screenshots covering wrapped credentials, session cookies, recovery codes, punctuation, faint text, QR codes, scaled terminals, and JPEG compression. A region passes only if enabled boxes cover every labeled pixel. Both engines left all 30 marked safe areas visible.
 
 | OCR engine | Fully covered regions | Unmatched boxes per image | Warm p50 | Warm p95 |
 |---|---:|---:|---:|---:|
-| Pure Rust `ocrs` | 54/54 | 0 | 124.1 ms | 462.3 ms |
-| Apple Vision | 54/54 | 0 | 40.2 ms | 87.0 ms |
+| Pure Rust `ocrs` | 53/53 | 0 | **132.2 ms** | **398.9 ms** |
+| Apple Vision (direct `CGImage`, ANE) | 53/53 | 0 | **33.6 ms** | **60.0 ms** |
 
-One release run per engine used Balanced with 4 px padding. Times include OCR, detection, localization, QR and optional barcode scanning after a blank warm-up. With 18 samples, p95 is the slowest image. First use can be much slower. An unmatched box misses every labeled region. A box can cover extra text and still match, so review the preview before sharing.
+One release run per engine used `Balanced` with 4 px padding. Times include OCR, detection, localization, and QR scanning after a blank warm-up. With 17 samples, p95 is the slowest image. First-ever Apple Vision runs can be slower while the Apple Neural Engine compiles its cache.
 
-In a separate 4K test with a terminal on a flat background, both engines covered all five sensitive regions and kept the database host visible. When `ocrs` confuses a credential separator with a zero, Kakusu can retry the ambiguous text in a small crop. If the evidence is inconclusive, the full sensitive assignment value stays masked.
+In a separate 4K test with a terminal on a flat background, both engines covered all five sensitive regions and kept the database host visible.
 
-### Historical micro-benchmarks (`cargo xtask bench` / `criterion 0.8.2`)
+### Micro-benchmarks (`cargo xtask bench` / `criterion 0.8.2`, v0.5.0)
 
 | Operation | Median Time |
 |---|---:|
-| Layered detection (`Balanced`, 10-line `.env` + 34 known formats + PII + 3 regional packs) | **13.5 µs** |
-| Layered detection (`Paranoid`, incl. Shannon entropy fallback) | **14.5 µs** |
-| Irreversible `Blur` rounded glass pills + 2-pass blur (1080p, 5 boxes) | **1.44 ms** |
-| Irreversible `Pixelate` (1080p, 5 boxes) | **110 µs** |
-| Irreversible `Solid` rounded pill bars (1080p, 5 boxes) | **270 µs** |
-| Irreversible `Label` rounded chips + AA vector typography (1080p, 5 boxes) | **370 µs** |
-| Clean metadata-free PNG encode (1080p) | **845 µs** |
+| Layered detection (`Balanced`, 10-line `.env` + 33 known formats + PII + 3 regional packs) | **18.3 µs** |
+| Layered detection (`Paranoid`, incl. Shannon entropy fallback) | **19.1 µs** |
+| Irreversible `Blur` rounded glass pills + 2-pass blur (1080p, 5 boxes) | **453 µs** |
+| Irreversible `Pixelate` (1080p, 5 boxes) | **30.1 µs** |
+| Irreversible `Solid` rounded pill bars (1080p, 5 boxes) | **208 µs** |
+| Irreversible `Label` rounded chips + AA vector typography (1080p, 5 boxes) | **264 µs** |
+| Clean metadata-free PNG encode (1080p flat / 1080p textured) | **511 µs / 2.12 ms** |
+| QR code scan (1080p, standard + inverted luminance) | **18.2 ms** |
 
-### Historical end-to-end results and footprint
+### Footprint & runtime hygiene (v0.5.0)
 
 | Metric | Measured | Budget |
 |---|---:|---:|
-| Embedded OCR engine warm-up (background thread) | **10 ms** | < 150 ms |
-| Warm Apple Vision OCR + detect + redact (`980×440` terminal, macOS ANE) | **~125 ms** | < 500 ms |
-| Cold-start `ocrs` CLI OCR + detect + locate (`900×340` dark terminal) | **192 ms** | < 500 ms |
 | Release binary — `kakusu` CLI (both ONNX models embedded) | **18 MB** | < 30 MB |
 | Release binary — `kakusu-app` GPUI desktop app (models embedded) | **24 MB** | < 30 MB |
+| Desktop app idle CPU (event-driven tray & hotkey queue, Auto-Watch off) | **0.0%** | ~0% |
+| Desktop app active RSS (macOS, demo screenshot loaded) | **145 MB** | — |
 | Open network sockets (`lsof`) | **0** | **0** |
-
-**Memory on macOS.** In a release build instrumented for a 4K editing test, resident memory after closing the preview fell from 396 MiB to 174 MiB. It stayed near 174 MiB after the embedded models unloaded. These are measurements from one Apple Silicon Mac using `ocrs`.
 
 ---
 
@@ -345,21 +310,19 @@ In a separate 4K test with a terminal on a flat background, both engines covered
 ```text
 Kakusu/
 ├─ crates/
-│  ├─ kakusu-core/      # #![forbid(unsafe_code)], pure logic, zero I/O, WASM-friendly
+│  ├─ kakusu-core/      # #![forbid(unsafe_code)], pure logic, zero I/O
 │  │   ├─ ocr.rs        #   OcrBackend trait, BBox, Word (with char_boxes), TextLine
-│  │   ├─ detect/       #   known, context, pii, identity, qr, checksums, regional/{india,us,eu}, entropy, custom, allowlist
+│  │   ├─ detect/       #   known, context, session, pii, identity, qr, checksums, regional/{india,us,eu}, entropy, custom, allowlist
 │  │   ├─ locate.rs     #   DocumentIndex: sub-word / cross-word / multi-line span -> BBox
 │  │   ├─ redact.rs     #   irreversible Blur / Pixelate / Solid / Label + clean PNG + proptest
 │  │   └─ pipeline.rs   #   OcrBackend -> Detectors -> Allowlist -> Locator -> Redactor
-│  ├─ kakusu-ocr/       # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX, dark-mode inversion, recall suite)
-│  ├─ kakusu-live/      # ScreenCaptureKit, strict OCR, Metal output and protected agent observations
-│  ├─ kakusu-cli/       # `kakusu` binary (redact, --json, stdin/stdout pipes, `kakusu check`, .kakusu.toml)
+│  ├─ kakusu-ocr/       # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX) + macOS AppleVisionBackend (direct CGImage)
+│  ├─ kakusu-cli/       # `kakusu` binary (redact, batch, --clipboard, --json, pipes, `kakusu check`, .kakusu.toml)
 │  └─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
 ├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, bundle-macos
 ├─ install.sh           # One-line macOS/Linux installer with SHA-256 verification
 ├─ install.ps1          # One-line Windows PowerShell installer with SHA-256 verification
 ├─ assets/demo/         # Synthetic before/after demo screenshots (clearly fake secrets only)
-├─ docs/launch.md       # X / Show HN / r/rust launch kit
 └─ deny.toml            # Offline & license enforcement
 ```
 

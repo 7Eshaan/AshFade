@@ -4,8 +4,7 @@ use image::RgbImage;
 use thiserror::Error;
 
 use crate::detect::{
-    Allowlist, Detection, Detector, Preset, Region, default_detectors, detect_barcodes,
-    detect_qr_codes,
+    Allowlist, Detection, Detector, Preset, Region, default_detectors, detect_qr_codes,
 };
 use crate::locate::{DocumentIndex, MatchVisitor};
 use crate::ocr::{OcrBackend, OcrError, OcrOutput};
@@ -26,8 +25,6 @@ pub struct PipelineConfig {
     pub allowlist: Allowlist,
     /// Whether to scan image pixels for QR codes (2FA TOTP, Wi-Fi, auth links).
     pub detect_qr_codes: bool,
-    /// Opt into axis-aligned 1D barcode detection.
-    pub detect_barcodes: bool,
 }
 
 impl Default for PipelineConfig {
@@ -39,7 +36,6 @@ impl Default for PipelineConfig {
             regions: Vec::new(),
             allowlist: Allowlist::default(),
             detect_qr_codes: true,
-            detect_barcodes: false,
         }
     }
 }
@@ -93,11 +89,6 @@ pub fn detect_from_ocr(
         index.locate_with_values(&matches, config.padding_px, width, height, matched_texts);
     if config.detect_qr_codes {
         detections.extend(detect_qr_codes(image, config.padding_px));
-    }
-    if config.detect_barcodes {
-        detections.extend(detect_barcodes(image, config.padding_px));
-    }
-    if config.detect_qr_codes || config.detect_barcodes {
         detections.sort_by_key(|d| (d.rect.y, d.rect.x));
     }
     detections

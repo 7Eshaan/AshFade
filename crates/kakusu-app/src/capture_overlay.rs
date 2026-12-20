@@ -89,6 +89,9 @@ impl CaptureOverlayView {
     }
 
     fn commit_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finished {
+            return;
+        }
         let full = std::mem::take(&mut self.captured);
         self.commit_image(full, window, cx);
     }
@@ -100,12 +103,29 @@ impl CaptureOverlayView {
         cx.notify();
     }
 
-    fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn handle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let first_enter = self.cursor.is_none();
         self.cursor = Some(event.position);
+        if first_enter && !window.is_window_active() {
+            window.activate_window();
+            self.focus_handle.focus(window, cx);
+        }
         if self.drag_start.is_some() {
             self.drag_current = Some(event.position);
         }
         cx.notify();
+    }
+
+    fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag_start.take().is_some() {
+            self.drag_current = None;
+            cx.notify();
+        }
     }
 
     fn handle_mouse_up(
@@ -183,7 +203,8 @@ impl CaptureOverlayView {
 
         div()
             .absolute()
-            .top(px(22.0))
+            // Clear the macOS menu bar & MacBook Pro camera notch (`~38px`).
+            .top(px(48.0))
             .left_0()
             .right_0()
             .flex()
@@ -423,7 +444,7 @@ impl CaptureOverlayView {
                 .text_color(rgb(0x00f3_f1ec))
                 .whitespace_nowrap()
                 .child(format!("{px_w} × {px_h} px"))
-                .when((img_w as f32 / vw.max(1.0)) > 1.5, |this| {
+                .when((img_w as f32 / vw.max(1.0)) > 1.05, |this| {
                     this.child(
                         div()
                             .text_size(px(10.0))
@@ -466,13 +487,19 @@ impl Render for CaptureOverlayView {
                     this.cancel(window, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.handle_mouse_move(event, cx);
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.handle_mouse_move(event, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     this.handle_mouse_up(event, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.cancel_drag(cx);
                 }),
             )
             .when_some(self.render_image.as_ref().map(Arc::clone), |this, image| {

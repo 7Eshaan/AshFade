@@ -82,8 +82,7 @@ impl DocumentIndex {
         image_height: u32,
         values: Option<&mut MatchVisitor<'_>>,
     ) -> Vec<Detection> {
-        let mut raw_detections = Vec::new();
-        let mut sources = Vec::new();
+        let mut raw_entries: Vec<(Detection, Option<&str>)> = Vec::new();
 
         for m in matches {
             if m.span.is_empty() || self.text.get(m.span.clone()).is_none() {
@@ -119,42 +118,48 @@ impl DocumentIndex {
                 }
             }
 
+            let matched_val = values.as_ref().map(|_| self.text[m.span.clone()].trim());
             for (_, rect) in per_line {
                 let padded = rect.padded(padding_px, image_width, image_height);
                 if padded.width > 0 && padded.height > 0 {
-                    if values.is_some() {
-                        sources.push((padded, self.text[m.span.clone()].trim()));
-                    }
-                    raw_detections.push(Detection {
-                        kind: m.kind,
-                        confidence: m.confidence,
-                        rect: padded,
-                        reason: m.reason.clone(),
-                        enabled: true,
-                    });
+                    raw_entries.push((
+                        Detection {
+                            kind: m.kind,
+                            confidence: m.confidence,
+                            rect: padded,
+                            reason: m.reason.clone(),
+                            enabled: true,
+                        },
+                        matched_val,
+                    ));
                 }
             }
         }
 
-        let detections = merge_overlapping_detections(raw_detections);
+        let merged = merge_with_sources(raw_entries);
         if let Some(visit) = values {
-            // A merged or overlapping box must never persist an arbitrary token.
-            for d in &detections {
-                let r = d.rect;
-                let mut candidates = sources.iter().filter_map(|&(b, text)| {
-                    (b.x < r.right() && r.x < b.right() && b.y < r.bottom() && r.y < b.bottom())
-                        .then_some(text)
-                });
-                if let Some(value) = candidates.next()
+            for (i, (det, source)) in merged.iter().enumerate() {
+                if let MergedSource::Single(value) = *source
                     && !value.is_empty()
                     && !value.contains('\n')
-                    && candidates.all(|other| other == value)
                 {
-                    visit(r, value);
+                    // Also refuse permanent exception capture if another distinct box visually
+                    // intersects this box (e.g. at large padding) to avoid saving the wrong token.
+                    let ambiguous_overlap = merged.iter().enumerate().any(|(j, (other, osrc))| {
+                        j != i
+                            && det.rect.x < other.rect.right()
+                            && other.rect.x < det.rect.right()
+                            && det.rect.y < other.rect.bottom()
+                            && other.rect.y < det.rect.bottom()
+                            && !matches!(*osrc, MergedSource::Single(v) if v == value)
+                    });
+                    if !ambiguous_overlap {
+                        visit(det.rect, value);
+                    }
                 }
             }
         }
-        detections
+        merged.into_iter().map(|(d, _)| d).collect()
     }
 }
 
@@ -190,10 +195,12 @@ pub fn slice_word_box(word: &Word, local_span: Range<usize>) -> BBox {
     }
 
     // Fallback: proportional character interpolation inside `word.bbox`.
-    let x1 = word.bbox.x
-        + ((u64::from(word.bbox.width) * start_char as u64) / total_chars as u64) as u32;
-    let x2 = word.bbox.x
-        + ((u64::from(word.bbox.width) * end_char as u64).div_ceil(total_chars as u64)) as u32;
+    let x1 = word.bbox.x.saturating_add(
+        ((u64::from(word.bbox.width) * start_char as u64) / total_chars as u64) as u32,
+    );
+    let x2 = word.bbox.x.saturating_add(
+        ((u64::from(word.bbox.width) * end_char as u64).div_ceil(total_chars as u64)) as u32,
+    );
     let x2 = x2.max(x1.saturating_add(1)).min(word.bbox.right());
 
     BBox::new(x1, word.bbox.y, x2.saturating_sub(x1), word.bbox.height)
@@ -206,37 +213,66 @@ fn byte_to_char_idx(s: &str, byte_offset: usize) -> usize {
         .count()
 }
 
-/// Merges overlapping detections (e.g., when both `KnownFormatDetector` and `ContextDetector`
-/// match the same API key), keeping the higher-confidence classification and explanation.
-pub fn merge_overlapping_detections(mut detections: Vec<Detection>) -> Vec<Detection> {
+#[derive(Clone, Copy)]
+enum MergedSource<'a> {
+    None,
+    Single(&'a str),
+    Ambiguous,
+}
+
+impl MergedSource<'_> {
+    fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::None, x) | (x, Self::None) => x,
+            (Self::Single(a), Self::Single(b)) if a == b => Self::Single(a),
+            _ => Self::Ambiguous,
+        }
+    }
+}
+
+fn merge_with_sources(
+    mut entries: Vec<(Detection, Option<&str>)>,
+) -> Vec<(Detection, MergedSource<'_>)> {
     // Sort higher confidence first, then top-to-bottom, left-to-right.
-    detections.sort_by(|a, b| {
+    entries.sort_by(|(a, _), (b, _)| {
         b.confidence
             .cmp(&a.confidence)
             .then_with(|| a.rect.y.cmp(&b.rect.y))
             .then_with(|| a.rect.x.cmp(&b.rect.x))
     });
 
-    let mut merged: Vec<Detection> = Vec::with_capacity(detections.len());
-    for det in detections {
-        if let Some(existing) = merged
-            .iter_mut()
-            .find(|e| boxes_overlap_significantly(e.rect, det.rect))
-        {
-            existing.rect = existing.rect.union(det.rect);
-            if det.confidence > existing.confidence {
-                existing.kind = det.kind;
-                existing.confidence = det.confidence;
-                existing.reason = det.reason;
+    let mut merged: Vec<(Detection, MergedSource<'_>)> = Vec::with_capacity(entries.len());
+    for (det, raw_src) in entries {
+        let mut src = raw_src.map_or(MergedSource::None, MergedSource::Single);
+        let mut combined = det;
+        let mut idx = 0;
+        while idx < merged.len() {
+            if boxes_overlap_significantly(merged[idx].0.rect, combined.rect) {
+                let (existing, existing_src) = merged.swap_remove(idx);
+                let rect = existing.rect.union(combined.rect);
+                src = existing_src.combine(src);
+                // `existing` arrived first so its confidence >= `combined.confidence`.
+                combined = Detection { rect, ..existing };
+            } else {
+                idx += 1;
             }
-        } else {
-            merged.push(det);
         }
+        merged.push((combined, src));
     }
 
     // Return in reading order for stable UI chips and snapshot tests.
-    merged.sort_by_key(|d| (d.rect.y, d.rect.x));
+    merged.sort_by_key(|(d, _)| (d.rect.y, d.rect.x));
     merged
+}
+
+/// Merges overlapping detections (e.g., when both `KnownFormatDetector` and `ContextDetector`
+/// match the same API key), keeping the higher-confidence classification and explanation.
+pub fn merge_overlapping_detections(detections: Vec<Detection>) -> Vec<Detection> {
+    let entries = detections.into_iter().map(|d| (d, None)).collect();
+    merge_with_sources(entries)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect()
 }
 
 /// Returns `true` if two boxes intersect with meaningful vertical overlap (same line).

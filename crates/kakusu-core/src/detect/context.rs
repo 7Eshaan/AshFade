@@ -17,7 +17,7 @@ const SENSITIVE_KEY_WORDS: &str = r"(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API[_ ]
 /// - group 2: value including paired quotes, so escaped punctuation is kept intact
 static KV_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     let pattern = format!(
-        r#"(?im)(?:^|[\s{{,])(?:export[ \t]+)?["']?((?:[A-Za-z_][A-Za-z0-9_.-]*)?{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*)["']?[ \t]*(?:=|:)[ \t]*("(?:\\[^\r\n]|[^"\\\r\n]){{4,}}"|'(?:\\[^\r\n]|[^'\\\r\n]){{4,}}'|["']?[^\s"',}}\]]{{4,}})"#
+        r#"(?im)(?:^|[\s{{,(])(?:export[ \t]+)?["']?((?:[A-Za-z_][A-Za-z0-9_.-]*)?{SENSITIVE_KEY_WORDS}[A-Za-z0-9_.-]*)["']?[ \t]*(?:=|:)[ \t]*("(?:\\[^\r\n]|[^"\\\r\n]){{4,}}"|'(?:\\[^\r\n]|[^'\\\r\n]){{4,}}'|["']?[^\s"',;}}\]) ]{{4,}})"#
     );
     Regex::new(&pattern).expect("valid context key-value regex")
 });
@@ -49,48 +49,94 @@ static CLI_FLAG_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid CLI flag secret regex")
 });
 
-/// Values that are obviously placeholders/booleans/variable references rather than real secrets.
+/// Values that are obviously placeholders/booleans/variable references or Kakusu's own
+/// rendered `Label` chip text rather than real secrets.
 pub(super) fn is_placeholder_value(val: &str) -> bool {
-    let lower = val.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "true"
-            | "false"
-            | "null"
-            | "none"
-            | "empty"
-            | "todo"
-            | "changeme"
-            | "your_key_here"
-            | "your_api_key"
-            | "your-api-key"
-            | "placeholder"
-            | "redacted"
-            | "xxxx"
-            | "xxxxxxxx"
-    ) || val.starts_with("${")
-        || val.starts_with("$ENV")
-        || val.ends_with("://")
-        || val.starts_with('<') && val.ends_with('>')
+    const PLACEHOLDERS: &[&str] = &[
+        "true",
+        "false",
+        "null",
+        "none",
+        "empty",
+        "todo",
+        "changeme",
+        "your_key_here",
+        "your_api_key",
+        "your-api-key",
+        "placeholder",
+        "redacted",
+        "xxxx",
+        "xxxxxxxx",
+        // Kakusu's own Label redaction chip text (spaced, underscored, & OCR-joined forms)
+        "api key",
+        "api_key",
+        "apikey",
+        "api",
+        "key",
+        "token",
+        "private key",
+        "private_key",
+        "privatekey",
+        "secret",
+        "email",
+        "ip / net",
+        "ip/net",
+        "phone",
+        "card / iban",
+        "card/iban",
+        "path",
+        "entropy",
+        "qr code",
+        "qr_code",
+        "qrcode",
+    ];
+    let trimmed = val.trim();
+    PLACEHOLDERS.iter().any(|p| trimmed.eq_ignore_ascii_case(p))
+        || trimmed.starts_with("${")
+        || trimmed.starts_with("$ENV")
+        || trimmed.ends_with("://")
+        || trimmed.ends_with(":/")
+        || (trimmed.starts_with('<') && trimmed.ends_with('>'))
+}
+
+fn is_harmless_key(key: &str) -> bool {
+    const HARMLESS: &[&str] = &[
+        "primary_key",
+        "foreign_key",
+        "sort_key",
+        "hotkey",
+        "keybinding",
+        "keyboard",
+        "key",
+        "key_size",
+        "key_type",
+        "key_length",
+        "keymap",
+        "keywords",
+        "keyword",
+        "public_key",
+        "max_tokens",
+        "min_tokens",
+        "token_type",
+        "token_ttl",
+        "token_count",
+        "tokenizer",
+        "passed",
+        "bypass",
+        "private_repo",
+    ];
+    HARMLESS.iter().any(|h| key.eq_ignore_ascii_case(h))
 }
 
 fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
+    if !text.contains(['=', ':']) {
+        return;
+    }
     for caps in KV_REGEX.captures_iter(text) {
         let Some(key) = caps.get(1) else { continue };
         let Some(val) = caps.get(2) else { continue };
 
-        // Avoid false positives on harmless non-secret keys ending in `key` like `primary_key` / `hotkey`.
-        let key_lower = key.as_str().to_ascii_lowercase();
-        if matches!(
-            key_lower.as_str(),
-            "primary_key"
-                | "foreign_key"
-                | "sort_key"
-                | "hotkey"
-                | "keybinding"
-                | "keyboard"
-                | "key"
-        ) {
+        if is_harmless_key(key.as_str()) {
             continue;
         }
 
@@ -99,14 +145,17 @@ fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
         let closed = quote.is_some_and(|c| raw.ends_with(c));
         let start = val.start() + usize::from(quote.is_some());
         let mut end = val.end() - usize::from(closed);
-        // Unlike JSON separators, commas and brackets inside a bare shell
-        // assignment can be part of the credential.
+        // Unlike JSON/call separators, commas and brackets inside a standalone shell
+        // assignment (`PASSWORD=a,b}c`) can be part of the credential.
+        let line_start = text[..key.start()].rfind('\n').map_or(0, |i| i + 1);
+        let in_call_or_object = text[line_start..key.start()].contains(['(', '{']);
         if quote.is_none()
+            && !in_call_or_object
             && text[key.end()..start].contains('=')
             && text[end..].starts_with([',', ']', '}'])
         {
             end += text[end..]
-                .find(char::is_whitespace)
+                .find(|c: char| c.is_whitespace() || matches!(c, ';' | ')'))
                 .unwrap_or(text.len() - end);
         }
         let value = &text[start..end];
@@ -117,6 +166,16 @@ fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
         // If the value is a URL/connection string with embedded `user:pass@host`,
         // let `URL_CREDS_REGEX` below redact only the credentials cleanly.
         if URL_CREDS_REGEX.is_match(value) {
+            continue;
+        }
+
+        // Skip Cookie / Set-Cookie lines handled surgically by `session.rs` so attributes aren't eaten.
+        let line_prefix = text[line_start..key.start()].trim_start();
+        if line_prefix.len() >= 7
+            && (line_prefix[..7].eq_ignore_ascii_case("cookie:")
+                || (line_prefix.len() >= 11
+                    && line_prefix[..11].eq_ignore_ascii_case("set-cookie:")))
+        {
             continue;
         }
 
@@ -153,61 +212,71 @@ impl Detector for ContextDetector {
 
         detect_assignments(text, &mut matches);
 
-        for caps in URL_CREDS_REGEX.captures_iter(text) {
-            if let Some(creds) = caps.get(1) {
+        if text.contains("://") {
+            for caps in URL_CREDS_REGEX.captures_iter(text) {
+                if let Some(creds) = caps.get(1) {
+                    matches.push(TextMatch {
+                        span: creds.start()..creds.end(),
+                        kind: SecretKind::EnvSecret,
+                        confidence: Confidence::High,
+                        reason: "Embedded `user:pass` credentials in URL / connection string"
+                            .into(),
+                    });
+                }
+            }
+        }
+
+        if text.contains('=') && text.contains(['?', '&']) {
+            for caps in URL_QUERY_SECRET_REGEX.captures_iter(text) {
+                let Some(param) = caps.get(1) else { continue };
+                let Some(val) = caps.get(2) else { continue };
+                let val_str = val.as_str();
+                if is_placeholder_value(val_str) || val_str.starts_with('$') {
+                    continue;
+                }
+                // For bare `key=...` in URLs, require digits or >= 16 chars to avoid harmless words.
+                if param.as_str().eq_ignore_ascii_case("key")
+                    && val_str.len() < 16
+                    && !val_str.bytes().any(|b| b.is_ascii_digit())
+                {
+                    continue;
+                }
                 matches.push(TextMatch {
-                    span: creds.start()..creds.end(),
+                    span: val.start()..val.end(),
                     kind: SecretKind::EnvSecret,
                     confidence: Confidence::High,
-                    reason: "Embedded `user:pass` credentials in URL / connection string".into(),
+                    reason: format!("Secret URL query parameter `{}`", param.as_str()),
                 });
             }
         }
 
-        for caps in URL_QUERY_SECRET_REGEX.captures_iter(text) {
-            let Some(param) = caps.get(1) else { continue };
-            let Some(val) = caps.get(2) else { continue };
-            let val_str = val.as_str();
-            if is_placeholder_value(val_str) || val_str.starts_with('$') {
-                continue;
+        if text.contains('-') {
+            for caps in CLI_FLAG_SECRET_REGEX.captures_iter(text) {
+                let Some(flag) = caps.get(1) else { continue };
+                let Some(val) = (2..=4).find_map(|i| caps.get(i)) else {
+                    continue;
+                };
+                let val_str = val.as_str();
+                if val_str.starts_with('-')
+                    || val_str.starts_with('$')
+                    || is_placeholder_value(val_str)
+                {
+                    continue;
+                }
+                // `-u` / `--user` only indicates credentials when formatted as `user:pass`
+                // (avoids false positives on `git push -u origin`).
+                let is_user_flag = flag.as_str().eq_ignore_ascii_case("-u")
+                    || flag.as_str().eq_ignore_ascii_case("--user");
+                if is_user_flag && !val_str.contains(':') {
+                    continue;
+                }
+                matches.push(TextMatch {
+                    span: val.start()..val.end(),
+                    kind: SecretKind::EnvSecret,
+                    confidence: Confidence::High,
+                    reason: format!("Secret CLI flag `{}` value", flag.as_str()),
+                });
             }
-            // For bare `key=...` in URLs, require digits or >= 16 chars to avoid harmless words.
-            if param.as_str().eq_ignore_ascii_case("key")
-                && val_str.len() < 16
-                && !val_str.bytes().any(|b| b.is_ascii_digit())
-            {
-                continue;
-            }
-            matches.push(TextMatch {
-                span: val.start()..val.end(),
-                kind: SecretKind::EnvSecret,
-                confidence: Confidence::High,
-                reason: format!("Secret URL query parameter `{}`", param.as_str()),
-            });
-        }
-
-        for caps in CLI_FLAG_SECRET_REGEX.captures_iter(text) {
-            let Some(flag) = caps.get(1) else { continue };
-            let Some(val) = (2..=4).find_map(|i| caps.get(i)) else {
-                continue;
-            };
-            let val_str = val.as_str();
-            if val_str.starts_with('-') || val_str.starts_with('$') || is_placeholder_value(val_str)
-            {
-                continue;
-            }
-            // `-u` / `--user` only indicates credentials when formatted as `user:pass`
-            // (avoids false positives on `git push -u origin`).
-            let flag_lower = flag.as_str().to_ascii_lowercase();
-            if matches!(flag_lower.as_str(), "-u" | "--user") && !val_str.contains(':') {
-                continue;
-            }
-            matches.push(TextMatch {
-                span: val.start()..val.end(),
-                kind: SecretKind::EnvSecret,
-                confidence: Confidence::High,
-                reason: format!("Secret CLI flag `{}` value", flag.as_str()),
-            });
         }
 
         matches
@@ -306,5 +375,28 @@ mod tests {
             det.detect("API_SECRET=real_secret_123", Preset::Minimal),
             Vec::new()
         );
+        assert_eq!(
+            det.detect(
+                "const API_KEY = placeholder;\nmax_tokens: 4096\ntoken_type: Bearer\nAWS_ACCESS_KEY_ID= API KEY",
+                Preset::Balanced
+            ),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn skips_harmless_keys_and_label_chips() {
+        let det = ContextDetector;
+        for safe in [
+            "AWS_ACCESS_KEY_ID=APIKEY",
+            "AWS_ACCESS_KEY_ID=API KEY",
+            "DATABASE_URL=postgres://",
+            "DATABASE_URL=postgres:/",
+            "max_tokens: 4096",
+            "token_type: bearer",
+            "public_key: ssh-ed25519",
+        ] {
+            assert_eq!(det.detect(safe, Preset::Balanced), Vec::new(), "{safe}");
+        }
     }
 }

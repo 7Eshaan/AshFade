@@ -5,7 +5,6 @@ members = [
     "crates/kakusu-ocr",
     "crates/kakusu-cli",
     "crates/kakusu-app",
-    "crates/kakusu-live",
     "xtask",
 ]
 default-members = [
@@ -13,11 +12,10 @@ default-members = [
     "crates/kakusu-ocr",
     "crates/kakusu-cli",
     "crates/kakusu-app",
-    "crates/kakusu-live",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
@@ -46,7 +44,6 @@ cast_sign_loss = "allow"
 
 [workspace.dependencies]
 # Internal crates
-kakusu-live = { path = "crates/kakusu-live" }
 kakusu-core = { path = "crates/kakusu-core" }
 kakusu-ocr = { path = "crates/kakusu-ocr" }
 

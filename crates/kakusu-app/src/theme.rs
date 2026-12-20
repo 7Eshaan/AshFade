@@ -329,13 +329,13 @@ impl Palette {
                 rgb(0xfaf9f5).into(),
             ),
             // Terracotta Coral: QR codes (zero violet/magenta)
-            (ThemeMode::Dark, SecretKind::QrCode | SecretKind::Barcode) => (
+            (ThemeMode::Dark, SecretKind::QrCode) => (
                 rgb(0xe05d44).into(),
                 rgba(0xe05d4424).into(),
                 rgb(0x3b1811).into(),
                 rgb(0xfdd2c9).into(),
             ),
-            (ThemeMode::Light, SecretKind::QrCode | SecretKind::Barcode) => (
+            (ThemeMode::Light, SecretKind::QrCode) => (
                 rgb(0xc2432b).into(),
                 rgba(0xc2432b1c).into(),
                 rgb(0xc2432b).into(),

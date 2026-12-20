@@ -59,13 +59,37 @@ unsafe impl GlobalAlloc for DesktopAllocator {
 
     unsafe fn dealloc(&self, address: *mut u8, layout: Layout) {
         if mapped(layout) {
+            // Preserve thread-local `errno` across `munmap` when dropping large Vecs on error paths.
+            let saved_errno = unsafe { *libc::__error() };
             // SAFETY: The caller relinquishes the original mapping with its
             // original length. Darwin rounds the end up to the page boundary.
             unsafe { libc::munmap(address.cast(), layout.size()) };
+            unsafe { *libc::__error() = saved_errno };
         } else {
             // SAFETY: All non-mapped allocations originate in System.
             unsafe { System.dealloc(address, layout) };
         }
+    }
+
+    unsafe fn realloc(&self, address: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
+            return ptr::null_mut();
+        };
+        if !mapped(layout) && !mapped(new_layout) {
+            // Preserve native in-place `System.realloc` growth for all normal (< 4 MiB) allocations.
+            // SAFETY: Both old and new layouts belong to `System`.
+            return unsafe { System.realloc(address, layout, new_size) };
+        }
+        // Transitioning across or within mapped regions uses alloc + copy + dealloc.
+        // SAFETY: Matches `GlobalAlloc::realloc` default contract.
+        let new_ptr = unsafe { self.alloc(new_layout) };
+        if !new_ptr.is_null() {
+            unsafe {
+                ptr::copy_nonoverlapping(address, new_ptr, layout.size().min(new_size));
+                self.dealloc(address, layout);
+            }
+        }
+        new_ptr
     }
 }
 

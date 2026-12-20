@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Allowlist {
     /// Exact case-insensitive tokens to ignore (e.g., `127.0.0.1`, `localhost`).
+    #[serde(default)]
     pub exact: Vec<String>,
     /// Email / host domain suffixes to ignore (e.g., `example.com`).
+    #[serde(default)]
     pub domains: Vec<String>,
 }
 
@@ -78,6 +80,7 @@ impl Allowlist {
             .map_or(trimmed, |(_, host)| host)
             .trim_end_matches('.');
         self.domains.iter().any(|domain| {
+            let domain = domain.trim().trim_matches('.');
             let Some(start) = candidate_host.len().checked_sub(domain.len()) else {
                 return false;
             };

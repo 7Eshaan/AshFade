@@ -9,8 +9,6 @@
 //! - CI / pre-commit linting: `kakusu check docs/` (exits non-zero if secrets are found)
 //! - Project-local `.kakusu.toml` custom rules & allowlists
 
-#[cfg(target_os = "macos")]
-mod agent;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
@@ -47,12 +45,12 @@ struct Cli {
     input: Option<PathBuf>,
 
     /// Output PNG path, output directory (for batch input), or `-` to write PNG bytes to stdout.
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with = "json")]
     output: Option<PathBuf>,
 
     /// Read the input screenshot from the system clipboard (and write the clean result back to
     /// the clipboard unless `-o` or `--json` is given).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "input")]
     clipboard: bool,
 
     /// Output a JSON detection report to stdout instead of writing a redacted image.
@@ -60,7 +58,7 @@ struct Cli {
     json: bool,
 
     /// Redaction visual style.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, conflicts_with = "json")]
     style: Option<CliStyle>,
 
     /// Shared detection and configuration options.
@@ -73,21 +71,6 @@ enum Commands {
     /// Scan images/directories for leaked secrets and exit non-zero if any are found.
     /// Ideal for pre-commit hooks and CI pipelines ("lint your screenshots for leaks").
     Check(CheckArgs),
-    /// Request protected screen observations (macOS only). Never returns raw pixels.
-    Capture(CaptureArgs),
-}
-
-#[derive(Debug, Args)]
-struct CaptureArgs {
-    /// Enforce the saved Live Shield policy and strict detection.
-    #[arg(long, required = true)]
-    shield: bool,
-    /// Write one metadata-free protected PNG to stdout.
-    #[arg(long, required_unless_present = "stdio", conflicts_with = "stdio")]
-    stdout: bool,
-    /// Read capture requests on stdin. Emit a JSON header and PNG per response.
-    #[arg(long)]
-    stdio: bool,
 }
 
 #[derive(Debug, Args)]
@@ -115,9 +98,13 @@ struct CommonOpts {
     #[arg(long = "region", value_enum)]
     regions: Vec<CliRegion>,
 
-    /// Additional exact tokens or domain suffixes to allowlist (repeatable).
+    /// Additional exact tokens (or DNS domains) to allowlist (repeatable).
     #[arg(long = "allow")]
     allow: Vec<String>,
+
+    /// Additional email/host domain suffixes to allowlist (repeatable, e.g. `company.dev`).
+    #[arg(long = "allow-domain")]
+    allow_domains: Vec<String>,
 
     /// Pixel padding added around each detected secret box.
     #[arg(long)]
@@ -126,9 +113,6 @@ struct CommonOpts {
     /// Disable QR code detection (enabled by default).
     #[arg(long)]
     no_qr: bool,
-    /// Detect axis-aligned 1D barcode patterns without decoding the payload.
-    #[arg(long)]
-    barcodes: bool,
 
     /// Offline OCR engine (`ocrs` portable pure-Rust default, or `vision` on macOS Neural Engine).
     #[arg(long, value_enum, default_value_t = CliEngine::Ocrs)]
@@ -201,7 +185,6 @@ struct ProjectConfig {
     style: Option<RedactionStyle>,
     padding_px: Option<u32>,
     detect_qr_codes: Option<bool>,
-    detect_barcodes: bool,
     regions: Vec<Region>,
     allowlist: Option<Allowlist>,
     custom_rules: Vec<CustomRule>,
@@ -333,14 +316,14 @@ fn build_pipeline_settings(
 
     let mut allowlist = project.allowlist.unwrap_or_default();
     for entry in &common.allow {
-        if entry.contains('.')
-            && !entry.contains('@')
-            && !entry.chars().all(|c| c.is_ascii_digit() || c == '.')
-        {
+        // Always register as an exact match so tokens with dots (JWTs, paths, versions) work.
+        allowlist.allow_exact(entry.clone());
+        if looks_like_dns_domain(entry) {
             allowlist.allow_domain(entry.clone());
-        } else {
-            allowlist.allow_exact(entry.clone());
         }
+    }
+    for domain in &common.allow_domains {
+        allowlist.allow_domain(domain.clone());
     }
 
     let config = PipelineConfig {
@@ -349,10 +332,23 @@ fn build_pipeline_settings(
         padding_px,
         regions,
         allowlist,
-        detect_barcodes: common.barcodes || project.detect_barcodes,
         detect_qr_codes: !common.no_qr && project.detect_qr_codes.unwrap_or(true),
     };
     Ok((config, project.custom_rules))
+}
+
+fn looks_like_dns_domain(value: &str) -> bool {
+    let trimmed = value.trim().trim_matches('.');
+    trimmed.contains('.')
+        && !trimmed.contains(['@', '/', '\\', '_', ' ', ':'])
+        && !trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && trimmed.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn load_image(path: &Path) -> Result<RgbImage> {
@@ -398,7 +394,7 @@ fn read_clipboard_image(clipboard: &mut arboard::Clipboard) -> Result<RgbImage> 
 
     let width = u32::try_from(img_data.width).context("clipboard image width overflow")?;
     let height = u32::try_from(img_data.height).context("clipboard image height overflow")?;
-    let rgba = img_data.bytes.into_owned();
+    let rgba = img_data.bytes.as_ref();
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
@@ -474,9 +470,13 @@ fn collect_dir_recursive(
         let path = entry.path();
         let kind = entry.file_type()?;
         let kind = if kind.is_symlink() {
-            fs::metadata(&path)
-                .with_context(|| format!("resolving {}", path.display()))?
-                .file_type()
+            match fs::metadata(&path) {
+                Ok(meta) => meta.file_type(),
+                Err(_) if !is_supported_image(&path) => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| format!("resolving {}", path.display()));
+                }
+            }
         } else {
             kind
         };
@@ -507,11 +507,33 @@ fn is_supported_image(path: &Path) -> bool {
 fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     let files = collect_image_files(&args.paths, None)?;
     let (config, custom_rules) = build_pipeline_settings(&args.common, None)?;
+    // Validate custom rules even if `files` is empty so config errors always fail cleanly.
+    let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
 
     let started = Instant::now();
+    if files.is_empty() {
+        let elapsed_ms = started.elapsed().as_millis();
+        if args.json {
+            let report = CheckReport {
+                backend: match args.common.engine {
+                    CliEngine::Ocrs => "ocrs-0.14",
+                    CliEngine::Vision => "apple-vision",
+                },
+                checked_files: 0,
+                files_with_secrets: 0,
+                total_detections: 0,
+                elapsed_ms,
+                files: Vec::new(),
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!("kakusu check: OK — scanned 0 image(s) in {elapsed_ms} ms, 0 secrets found.");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let backend = init_ocr_backend(args.common.engine)?;
     let backend_name = backend.name();
-    let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
     let pipeline = Pipeline::new(backend, detectors);
 
     let mut results = Vec::new();
@@ -670,19 +692,22 @@ fn run_redact_clipboard(cli: &Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let output = pipeline.run(&image, &config)?;
     if let Some(out_path) = cli.output.as_deref() {
-        let png_bytes = encode_clean_png(&output.redacted)?;
+        let mut image = image;
+        let (_ocr, detections) = pipeline.detect(&image, &config)?;
+        redact_in_place(&mut image, &detections, config.style);
+        let png_bytes = encode_clean_png(&image)?;
         write_output_png(out_path, &png_bytes)?;
         if out_path != Path::new("-") {
             eprintln!(
                 "kakusu: redacted {} item(s) from clipboard in {} ms -> {}",
-                output.detections.len(),
+                detections.len(),
                 started.elapsed().as_millis(),
                 out_path.display()
             );
         }
     } else {
+        let output = pipeline.run(&image, &config)?;
         write_clipboard_image(&output.redacted, &image)?;
         eprintln!(
             "kakusu: redacted {} item(s) in {} ms -> clipboard",
@@ -703,6 +728,12 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
     };
     if out_dir == Path::new("-") {
         bail!("cannot write batch directory redaction to stdout (`-o -`)");
+    }
+    if out_dir.is_file() {
+        bail!(
+            "batch output path is an existing file, expected a directory: {}",
+            out_dir.display()
+        );
     }
 
     // A repeated run into a nested directory must not ingest previous outputs.
@@ -738,21 +769,21 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
         jobs.push((path, dest));
     }
     let (config, custom_rules) = build_pipeline_settings(&cli.common, cli.style)?;
+    let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
 
     let started = Instant::now();
-    let backend = init_ocr_backend(cli.common.engine)?;
-    let detectors = detectors_with_custom(&config.regions, &custom_rules)?;
-    let pipeline = Pipeline::new(backend, detectors);
-
-    let mut total_redacted = 0usize;
-    for (path, dest) in jobs {
-        let mut image = load_image(path)?;
-        let (_, detections) = pipeline.detect(&image, &config)?;
-        redact_in_place(&mut image, &detections, config.style);
-        let png_bytes = encode_clean_png(&image)?;
-        write_output_png(&dest, &png_bytes)?;
-        total_redacted += detections.len();
+    if jobs.is_empty() {
+        eprintln!(
+            "kakusu: redacted 0 image(s) (0 secret(s) hidden) in {} ms -> {}",
+            started.elapsed().as_millis(),
+            out_dir.display()
+        );
+        return Ok(ExitCode::SUCCESS);
     }
+
+    let backend = init_ocr_backend(cli.common.engine)?;
+    let pipeline = Pipeline::new(backend, detectors);
+    let total_redacted = execute_batch_jobs(&pipeline, &config, jobs)?;
 
     eprintln!(
         "kakusu: redacted {} image(s) ({} secret(s) hidden) in {} ms -> {}",
@@ -764,6 +795,58 @@ fn run_redact_directory(input_dir: &Path, cli: &Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Pipelines PNG encoding + disk writes on a background thread while the main thread runs OCR
+/// on the next image (bounded channel = 2 keeps peak RAM low).
+fn execute_batch_jobs<B: OcrBackend>(
+    pipeline: &Pipeline<B>,
+    config: &PipelineConfig,
+    jobs: Vec<(&PathBuf, PathBuf)>,
+) -> Result<usize> {
+    let mut total_redacted = 0usize;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, RgbImage)>(2);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> Result<()> {
+            for (dest, img) in rx {
+                let png_bytes = encode_clean_png(&img)?;
+                write_output_png(&dest, &png_bytes)?;
+            }
+            Ok(())
+        });
+
+        let mut producer_err = None;
+        for (path, dest) in jobs {
+            let mut image = match load_image(path) {
+                Ok(img) => img,
+                Err(err) => {
+                    producer_err = Some(err);
+                    break;
+                }
+            };
+            let (_, detections) = match pipeline.detect(&image, config) {
+                Ok(res) => res,
+                Err(err) => {
+                    producer_err = Some(err.into());
+                    break;
+                }
+            };
+            redact_in_place(&mut image, &detections, config.style);
+            total_redacted += detections.len();
+            if tx.send((dest, image)).is_err() {
+                break;
+            }
+        }
+        drop(tx);
+        let write_res = writer
+            .join()
+            .map_err(|_| anyhow!("batch writer thread panicked"))?;
+        if let Some(err) = producer_err {
+            return Err(err);
+        }
+        write_res?;
+        Ok(total_redacted)
+    })
+}
+
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -773,10 +856,6 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Some(Commands::Check(check_args)) => run_check(check_args),
-        #[cfg(target_os = "macos")]
-        Some(Commands::Capture(opts)) => agent::run(opts),
-        #[cfg(not(target_os = "macos"))]
-        Some(Commands::Capture(_)) => Err(anyhow!("Agent Shield capture requires macOS")),
         None => run_redact(&cli),
     };
 

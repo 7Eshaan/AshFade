@@ -1,5 +1,10 @@
 //! Guided review of source findings and optional, independent PNG findings.
+#[cfg(test)]
+use gpui::point;
+use gpui::{AnyElement, px};
+
 use super::*;
+use crate::icons::{icon, paths as icon_paths};
 
 #[derive(Default)]
 pub(super) struct Review {
@@ -141,9 +146,9 @@ fn check_png(
     boxes: &[Detection],
     config: &AppConfig,
 ) -> anyhow::Result<Vec<Detection>> {
-    let (_, png) = render_redacted_output(image, boxes, config.style)?;
-    let rendered = image::load_from_memory_with_format(&png, image::ImageFormat::Png)?.into_rgb8();
-    drop(png);
+    // PNG encoding is lossless RGB8 -> RGB8; scanning the rendered RGB directly avoids a
+    // redundant ~300-600ms deflate + inflate round-trip while inspecting the exact exported pixels.
+    let rendered = crate::worker::render_redacted_rgb(image, boxes, config.style);
     Ok(engine.scan(&rendered, config)?.detections)
 }
 
@@ -250,18 +255,32 @@ impl KakusuWorkspace {
                     let Some(s) = &mut self.session else {
                         return false;
                     };
-                    let index = if let Some(i) = item.skipped {
+                    if let Some(i) = item.skipped {
                         s.checkpoint();
                         s.set_enabled(i, true);
-                        i
                     } else {
                         s.add_manual(item.detection.rect);
-                        s.detections.len() - 1
+                    }
+                    // Keep remaining check results intact instead of wiping items 2..N.
+                    let next_rect = if let Check::Results(items, idx) = &mut self.review.check {
+                        if *idx < items.len() {
+                            items.remove(*idx);
+                        }
+                        if items.is_empty() {
+                            None
+                        } else {
+                            *idx = (*idx).min(items.len() - 1);
+                            Some(items[*idx].detection.rect)
+                        }
+                    } else {
+                        None
                     };
-                    self.review.selected = Some(index);
-                    self.rebuild_redacted_preview(window, cx);
+                    self.rebuild_redacted_preview_preserving_review(window, cx);
+                    if let Some(rect) = next_rect {
+                        self.focus_finding(rect, window, cx);
+                    }
                     self.show_toast(
-                        "Region hidden · Check PNG again after edits",
+                        "Region hidden · Press V to recheck after edits",
                         false,
                         window,
                         cx,
@@ -358,7 +377,12 @@ impl KakusuWorkspace {
         pal: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if self.view_mode == ViewMode::Split || self.scan.export_error(false).is_some() {
+        // Hide the Guided Review toolbar until the user activates review (`J`/`K`) or
+        // `Check PNG` (`V`), keeping the editor canvas clean and spacious by default.
+        if !self.review.active()
+            || self.view_mode == ViewMode::Split
+            || self.scan.export_error(false).is_some()
+        {
             return div().into_any_element();
         }
         let button = |key: &'static str, label: &'static str, hint: &'static str| {
@@ -477,48 +501,52 @@ impl EditDrag {
         let bounds = self.original;
         let (width, height) = self.dims;
         self.rect = if let Some((right, bottom)) = self.corner {
-            let min_w = bounds.width.min(6);
-            let min_h = bounds.height.min(6);
+            let min_w = bounds.width.clamp(1, 6);
+            let min_h = bounds.height.clamp(1, 6);
             let x = if right {
-                bounds.x
+                bounds.x.min(width.saturating_sub(1))
             } else {
                 bounds
                     .x
                     .saturating_add_signed(dx)
-                    .min(bounds.right() - min_w)
+                    .min(bounds.right().saturating_sub(min_w))
             };
             let y = if bottom {
-                bounds.y
+                bounds.y.min(height.saturating_sub(1))
             } else {
                 bounds
                     .y
                     .saturating_add_signed(dy)
-                    .min(bounds.bottom() - min_h)
+                    .min(bounds.bottom().saturating_sub(min_h))
             };
             let r = if right {
-                bounds
-                    .right()
-                    .saturating_add_signed(dx)
-                    .clamp(bounds.x + min_w, width)
+                let lo = bounds.x.saturating_add(min_w).min(width);
+                bounds.right().saturating_add_signed(dx).clamp(lo, width)
             } else {
-                bounds.right()
+                bounds.right().min(width)
             };
             let bot = if bottom {
-                bounds
-                    .bottom()
-                    .saturating_add_signed(dy)
-                    .clamp(bounds.y + min_h, height)
+                let lo = bounds.y.saturating_add(min_h).min(height);
+                bounds.bottom().saturating_add_signed(dy).clamp(lo, height)
             } else {
-                bounds.bottom()
+                bounds.bottom().min(height)
             };
-            BBox::new(x, y, r - x, bot - y)
+            BBox::new(
+                x,
+                y,
+                r.saturating_sub(x).max(1),
+                bot.saturating_sub(y).max(1),
+            )
         } else {
             BBox::new(
-                bounds.x.saturating_add_signed(dx).min(width - bounds.width),
+                bounds
+                    .x
+                    .saturating_add_signed(dx)
+                    .min(width.saturating_sub(bounds.width)),
                 bounds
                     .y
                     .saturating_add_signed(dy)
-                    .min(height - bounds.height),
+                    .min(height.saturating_sub(bounds.height)),
                 bounds.width,
                 bounds.height,
             )
@@ -593,6 +621,10 @@ impl KakusuWorkspace {
         pal: &Palette,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
+        // Hide corner handles on very small boxes so they never swallow move/toggle clicks.
+        if width < 20.0 || height < 20.0 {
+            return Vec::new();
+        }
         [(false, false), (true, false), (true, true), (false, true)]
             .into_iter()
             .enumerate()
@@ -600,8 +632,8 @@ impl KakusuWorkspace {
                 div()
                     .id(("resize", index * 4 + n))
                     .absolute()
-                    .left(px(if r { width - 9. } else { -5. }))
-                    .top(px(if b { height - 9. } else { -5. }))
+                    .left(px(if r { width - 5. } else { -5. }))
+                    .top(px(if b { height - 5. } else { -5. }))
                     .size(px(10.))
                     .rounded(px(3.))
                     .border_1()

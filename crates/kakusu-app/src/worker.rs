@@ -61,6 +61,11 @@ impl OcrEngineHandle {
         let _ = self.acquire();
     }
 
+    /// Returns `true` if the embedded `rten` OCR models are currently resident in memory.
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.inner.lock().is_ok_and(|slot| slot.backend.is_some())
+    }
+
     /// Drops the resident `rten` neural models if unused for at least `idle_after` and no scan
     /// is currently in flight. Reloading takes ~10 ms on the next paste, capture, or Auto-Watch hit.
     pub(crate) fn unload_if_idle(&self, idle_after: Duration) -> bool {
@@ -130,7 +135,9 @@ impl OcrEngineHandle {
         if engine_kind != OcrEngineKind::Ocrs {
             let result = kakusu_ocr::AppleVisionBackend::new().and_then(|v| {
                 if engine_kind == OcrEngineKind::Auto {
-                    v.recognize_with_timeout(image, Duration::from_millis(800))
+                    // 2.0 s accommodates dense 5K Retina frames while still falling back quickly
+                    // to offline `ocrs` if cold ANE compilation is still running in the background.
+                    v.recognize_with_timeout(image, Duration::from_millis(2000))
                 } else {
                     v.recognize(image)
                 }
@@ -204,7 +211,6 @@ pub(crate) fn run_detectors_on_ocr(
         padding_px: config.padding_px,
         regions: config.regions.clone(),
         allowlist: config.allowlist.clone(),
-        detect_barcodes: refresh_codes && config.detect_barcodes,
         detect_qr_codes: refresh_codes && config.detect_qr_codes,
     };
     let mut values = HashMap::new();
@@ -233,14 +239,25 @@ pub(crate) fn render_preview(
     rgb_to_render_image(scratch)
 }
 
+/// Produces an irreversibly redacted `RgbImage` without PNG encoding (for in-memory checks
+/// and platforms whose clipboard accepts raw RGBA).
+pub(crate) fn render_redacted_rgb(
+    original: &RgbImage,
+    detections: &[Detection],
+    style: RedactionStyle,
+) -> RgbImage {
+    let mut redacted = original.clone();
+    redact_in_place(&mut redacted, detections, style);
+    redacted
+}
+
 /// Produces an irreversibly redacted `RgbImage` and its metadata-free PNG bytes.
 pub(crate) fn render_redacted_output(
     original: &RgbImage,
     detections: &[Detection],
     style: RedactionStyle,
 ) -> Result<(RgbImage, Vec<u8>)> {
-    let mut redacted = original.clone();
-    redact_in_place(&mut redacted, detections, style);
+    let redacted = render_redacted_rgb(original, detections, style);
     let png_bytes = encode_clean_png(&redacted)?;
     Ok((redacted, png_bytes))
 }
@@ -455,42 +472,6 @@ mod tests {
             assert!(found.iter().any(|d| d.kind == SecretKind::ApiKey));
             assert!(values.values().any(|v| v == "XYZ-112233"));
         }
-    }
-
-    #[test]
-    fn barcodes_are_opt_in_and_never_become_text_exceptions() {
-        let image = image::load_from_memory(include_bytes!(
-            "../../kakusu-ocr/tests/fixtures/barcode_fake.png"
-        ))
-        .unwrap()
-        .into_rgb8();
-        let mut app = AppConfig {
-            ocr_engine: OcrEngineKind::Ocrs,
-            detect_qr_codes: false,
-            ..AppConfig::default()
-        };
-        let engine = OcrEngineHandle::default();
-        assert_eq!(engine.scan(&image, &app).unwrap().detections, Vec::new());
-        app.detect_barcodes = true;
-        let scan = engine.scan(&image, &app).unwrap();
-        assert_eq!(scan.detections.len(), 1);
-        assert_eq!(scan.detections[0].kind, SecretKind::Barcode);
-        assert!(scan.matched_texts.is_empty());
-        let pipeline = Pipeline::with_defaults(Replay(scan.ocr.clone()), &[]);
-        let config = PipelineConfig {
-            detect_qr_codes: false,
-            detect_barcodes: true,
-            ..PipelineConfig::default()
-        };
-        assert_eq!(pipeline.detect(&image, &config).unwrap().1, scan.detections);
-        assert_eq!(
-            run_detectors_on_ocr(&scan.ocr, &image, &app, true).0,
-            scan.detections
-        );
-        assert_eq!(
-            run_detectors_on_ocr(&scan.ocr, &image, &app, false).0,
-            Vec::new()
-        );
     }
 
     #[test]

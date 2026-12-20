@@ -14,7 +14,7 @@ pub fn shannon_entropy(token: &str) -> f64 {
     }
 
     let mut entropy = 0.0;
-    for &count in &counts {
+    for &count in &counts[43..=122] {
         if count > 0 {
             let p = f64::from(count) / len;
             entropy -= p * p.log2();
@@ -111,8 +111,8 @@ fn has_mixed_charset(token: &str) -> bool {
 }
 
 fn looks_benign_token(token: &str) -> bool {
-    // Skip URLs, file paths with many slashes, or snake_case/kebab-case identifiers with no digits.
-    if token.starts_with("http") || token.starts_with('/') {
+    // Skip file paths with leading or repeated slashes.
+    if token.starts_with('/') {
         return true;
     }
     let slash_count = token.bytes().filter(|&b| b == b'/').count();

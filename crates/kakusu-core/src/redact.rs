@@ -10,7 +10,7 @@
 //! boxes and classifications, changing any pixels inside their union cannot
 //! influence the output. Detection coverage is a separate concern.
 
-use image::codecs::png::PngEncoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -58,6 +58,7 @@ pub fn redact_in_place(image: &mut RgbImage, detections: &[Detection], style: Re
         .filter(|(r, _)| r.width > 0 && r.height > 0)
         .collect();
     let mut neighbors = Vec::new();
+    let mut blur_scratch = BlurScratch::default();
     for &(rect, kind) in &regions {
         let outer = rect.padded(RING, img_w, img_h);
         neighbors.clear();
@@ -71,7 +72,9 @@ pub fn redact_in_place(image: &mut RgbImage, detections: &[Detection], style: Re
         }));
         let palette = sample_border_palette(image, rect, &neighbors);
         match style {
-            RedactionStyle::Blur => apply_irreversible_blur(palette, image, rect),
+            RedactionStyle::Blur => {
+                apply_irreversible_blur(palette, image, rect, &mut blur_scratch);
+            }
             RedactionStyle::Pixelate => apply_irreversible_pixelate(palette, image, rect),
             RedactionStyle::Solid => apply_solid(palette, image, rect),
             RedactionStyle::Label => apply_label(palette, image, rect, kind),
@@ -81,8 +84,9 @@ pub fn redact_in_place(image: &mut RgbImage, detections: &[Detection], style: Re
 
 /// Encodes `image` as a fresh RGB PNG with **zero metadata** (no EXIF, no tEXt/iTXt chunks).
 pub fn encode_clean_png(image: &RgbImage) -> Result<Vec<u8>, RedactError> {
-    let mut buf = Vec::new();
-    let encoder = PngEncoder::new(&mut buf);
+    let est_cap = ((image.width() as usize).saturating_mul(image.height() as usize) / 2).max(4096);
+    let mut buf = Vec::with_capacity(est_cap);
+    let encoder = PngEncoder::new_with_quality(&mut buf, CompressionType::Fast, FilterType::Sub);
     encoder
         .write_image(
             image.as_raw(),
@@ -204,9 +208,22 @@ fn bilinear_border_color(palette: &BorderPalette, u: f32, v: f32) -> [f32; 3] {
     out
 }
 
+#[derive(Default)]
+struct BlurScratch {
+    buf: Vec<[f32; 3]>,
+    rows: Vec<[f32; 3]>,
+    sums: Vec<[f32; 3]>,
+    trig_x: Vec<[f32; 4]>,
+}
+
 /// Synthesizes a frosted, context-blended replacement strictly from outside border pixels,
 /// then applies a 2-pass separable box blur for visual polish. Zero interior pixels are read.
-fn apply_irreversible_blur(palette: BorderPalette, dst: &mut RgbImage, rect: BBox) {
+fn apply_irreversible_blur(
+    palette: BorderPalette,
+    dst: &mut RgbImage,
+    rect: BBox,
+    scratch: &mut BlurScratch,
+) {
     let w = rect.width as usize;
     let h = rect.height as usize;
 
@@ -215,38 +232,57 @@ fn apply_irreversible_blur(palette: BorderPalette, dst: &mut RgbImage, rect: BBo
     let frost_shift: f32 = if luma < 128.0 { 22.0 } else { -22.0 };
 
     // 1. Synthesize coarse frosted base strictly from border palette + deterministic wave.
-    let mut buf = vec![[0.0f32; 3]; w * h];
+    // Precompute O(W) trig tables and use angle-addition per row to avoid O(W*H) trig calls.
+    scratch.buf.resize(w * h, [0.0; 3]);
+    scratch.trig_x.clear();
+    scratch.trig_x.reserve(w);
+    for lx in 0..w {
+        let xf = lx as f32;
+        let (s1, c1) = (xf * 0.28).sin_cos();
+        let (s2, c2) = (xf * 0.11).sin_cos();
+        scratch.trig_x.push([s1, c1, s2, c2]);
+    }
     let wf = (w.saturating_sub(1)).max(1) as f32;
     let hf = (h.saturating_sub(1)).max(1) as f32;
 
     for ly in 0..h {
-        let v = ly as f32 / hf;
+        let yf = ly as f32;
+        let v = yf / hf;
         // Soft vertical feathering at top/bottom 15% edges for a natural frosted blur look.
         let edge_v = (v.min(1.0 - v) * 5.0).clamp(0.0, 1.0);
-        for lx in 0..w {
+        let (sy1, cy1) = (yf * 0.17).sin_cos();
+        let (sy2, cy2) = (yf * 0.23).sin_cos();
+        let row_out = &mut scratch.buf[ly * w..(ly + 1) * w];
+        for (lx, out_pix) in row_out.iter_mut().enumerate() {
             let u = lx as f32 / wf;
             let edge_u = (u.min(1.0 - u) * 8.0).clamp(0.0, 1.0);
             let mask = edge_u * edge_v;
 
             let base = bilinear_border_color(&palette, u, v);
-            // Deterministic coarse organic shimmer (depends only on box coordinates, not pixels).
-            let wave = ((lx as f32 * 0.28 + ly as f32 * 0.17).sin()
-                * (lx as f32 * 0.11 - ly as f32 * 0.23).cos())
-                * 8.0;
+            let [sx1, cx1, sx2, cx2] = scratch.trig_x[lx];
+            let sin_term = sx1 * cy1 + cx1 * sy1;
+            let cos_term = cx2 * cy2 + sx2 * sy2;
+            let wave = sin_term * cos_term * 8.0;
 
-            let idx = ly * w + lx;
             for c in 0..3 {
-                buf[idx][c] = (base[c] + (frost_shift + wave) * mask).clamp(0.0, 255.0);
+                out_pix[c] = (base[c] + (frost_shift + wave) * mask).clamp(0.0, 255.0);
             }
         }
     }
 
     // 2. Apply cosmetic separable box blur (two passes approximate a smooth Gaussian).
     let radius = (rect.height / 4).clamp(2, 8) as usize;
-    let mut rows = vec![[0.0f32; 3]; w * h.min(2 * radius + 1)];
-    let mut sums = vec![[0.0f32; 3]; w];
+    scratch.rows.resize(w * h.min(2 * radius + 1), [0.0; 3]);
+    scratch.sums.resize(w, [0.0; 3]);
     for _ in 0..2 {
-        box_blur(&mut buf, w, h, radius, &mut rows, &mut sums);
+        box_blur(
+            &mut scratch.buf,
+            w,
+            h,
+            radius,
+            &mut scratch.rows,
+            &mut scratch.sums,
+        );
     }
 
     // 3. Composite frosted pill with anti-aliased rounded corners against border-only background.
@@ -255,7 +291,7 @@ fn apply_irreversible_blur(palette: BorderPalette, dst: &mut RgbImage, rect: BBo
     let cy = (h as f32) * 0.5;
     let half_w = (cx - 0.5).max(0.5);
     let half_h = (cy - 0.5).max(0.5);
-    let corner_r = (half_w.min(half_h) * 0.45).clamp(1.5, 6.0);
+    let corner_r = (half_w.min(half_h) * 0.45).min(6.0);
     let rim_shift: f32 = if luma < 128.0 { 16.0 } else { -16.0 };
 
     for ly in 0..h {
@@ -269,7 +305,7 @@ fn apply_irreversible_blur(palette: BorderPalette, dst: &mut RgbImage, rect: BBo
             let rim_cov = (1.15 - sdf.abs()).clamp(0.0, 1.0) * pill_cov * 0.45;
 
             let bg = bilinear_border_color(&palette, nx, ny);
-            let pix = buf[ly * w + lx];
+            let pix = scratch.buf[ly * w + lx];
             let red = (bg[0] + (pix[0] - bg[0]) * pill_cov + rim_shift * rim_cov)
                 .round()
                 .clamp(0.0, 255.0) as u8;
@@ -315,29 +351,30 @@ fn box_blur(
             let src = &buf[incoming * w..(incoming + 1) * w];
             let start = slot(incoming);
             let row = &mut rows[start..start + w];
-            let mut acc = [0.0f64; 3];
+            let mut acc = [0.0f32; 3];
             for p in src.iter().take(radius) {
                 for c in 0..3 {
-                    acc[c] += f64::from(p[c]);
+                    acc[c] += p[c];
                 }
             }
             for x in 0..w {
-                let count = (x + radius + 1).min(w) - x.saturating_sub(radius);
+                let inv = 1.0 / ((x + radius + 1).min(w) - x.saturating_sub(radius)) as f32;
                 for c in 0..3 {
                     if x > radius {
-                        acc[c] -= f64::from(src[x - radius - 1][c]);
+                        acc[c] -= src[x - radius - 1][c];
                     }
                     if x + radius < w {
-                        acc[c] += f64::from(src[x + radius][c]);
+                        acc[c] += src[x + radius][c];
                     }
-                    row[x][c] = (acc[c] / count as f64) as f32;
-                    sums[x][c] += row[x][c];
+                    let v = acc[c] * inv;
+                    row[x][c] = v;
+                    sums[x][c] += v;
                 }
             }
         }
-        let count = (bottom - y.saturating_sub(radius)) as f32;
+        let inv = 1.0 / (bottom - y.saturating_sub(radius)) as f32;
         for (pixel, sum) in buf[y * w..].iter_mut().zip(sums.iter()) {
-            *pixel = sum.map(|v| v / count);
+            *pixel = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
         }
     }
 }
@@ -455,7 +492,8 @@ fn apply_label(palette: BorderPalette, dst: &mut RgbImage, rect: BBox, kind: Sec
     }
 }
 
-/// Signed distance to a centered rounded rectangle.
+/// Signed distance to a centered rounded rectangle (avoids `sqrt` for all non-corner pixels).
+#[inline]
 fn sd_rounded_box(
     px: f32,
     py: f32,
@@ -467,9 +505,12 @@ fn sd_rounded_box(
 ) -> f32 {
     let qx = (px - cx).abs() - (half_w - radius);
     let qy = (py - cy).abs() - (half_h - radius);
-    let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    let inside = qx.max(qy).min(0.0);
-    out + inside - radius
+    let out = if qx > 0.0 && qy > 0.0 {
+        qx.hypot(qy)
+    } else {
+        qx.max(qy).max(0.0)
+    };
+    out + qx.max(qy).min(0.0) - radius
 }
 
 /// Renders an anti-aliased rounded pill with a crisp 1px border and subtle top sheen,
@@ -489,14 +530,25 @@ fn fill_rounded_pill(
     let cy = height as f32 * 0.5;
     let half_w = (cx - 0.5).max(0.5);
     let half_h = (cy - 0.5).max(0.5);
-    let radius = (half_w.min(half_h) * 0.52).clamp(2.0, 7.0);
+    let radius = (half_w.min(half_h) * 0.52).min(7.0);
+    // Pixels deeper than `interior_margin` from every edge have `outer_cov == inner_cov == 1.0`.
+    let interior_margin = (radius + 2.5).ceil() as u32;
+    let inner_left = interior_margin.min(width);
+    let inner_right = width.saturating_sub(interior_margin);
+    let inner_top = interior_margin.min(height);
+    let inner_bottom = height.saturating_sub(interior_margin);
 
     for ly in 0..height {
         let ny = ly as f32 / hf;
         let fy = ly as f32 + 0.5;
         // Subtle vertical architectural sheen (+7 at top edge fading to 0 at bottom)
         let sheen = (1.0 - ny) * 7.0;
-        for lx in 0..width {
+        let interior_rgb = Rgb([
+            (f32::from(fill.0[0]) + sheen).round().clamp(0.0, 255.0) as u8,
+            (f32::from(fill.0[1]) + sheen).round().clamp(0.0, 255.0) as u8,
+            (f32::from(fill.0[2]) + sheen).round().clamp(0.0, 255.0) as u8,
+        ]);
+        let paint_edge = |img: &mut RgbImage, lx: u32| {
             let nx = lx as f32 / wf;
             let fx = lx as f32 + 0.5;
             let sdf = sd_rounded_box(fx, fy, cx, cy, half_w, half_h, radius);
@@ -512,7 +564,23 @@ fn fill_rounded_pill(
                 let final_c = bg[ch] + (pill_c - bg[ch]) * outer_cov;
                 rgb[ch] = final_c.round().clamp(0.0, 255.0) as u8;
             }
-            dst.put_pixel(rect.x + lx, rect.y + ly, Rgb(rgb));
+            img.put_pixel(rect.x + lx, rect.y + ly, Rgb(rgb));
+        };
+
+        if ly >= inner_top && ly < inner_bottom && inner_left < inner_right {
+            for lx in 0..inner_left {
+                paint_edge(dst, lx);
+            }
+            for lx in inner_left..inner_right {
+                dst.put_pixel(rect.x + lx, rect.y + ly, interior_rgb);
+            }
+            for lx in inner_right..width {
+                paint_edge(dst, lx);
+            }
+        } else {
+            for lx in 0..width {
+                paint_edge(dst, lx);
+            }
         }
     }
 }
@@ -534,9 +602,7 @@ const fn label_colors(kind: SecretKind) -> (Rgb<u8>, Rgb<u8>, Rgb<u8>) {
         SecretKind::NetworkAddress => {
             (Rgb([13, 41, 28]), Rgb([46, 158, 107]), Rgb([181, 237, 209]))
         }
-        SecretKind::QrCode | SecretKind::Barcode => {
-            (Rgb([59, 24, 17]), Rgb([224, 93, 68]), Rgb([253, 210, 201]))
-        }
+        SecretKind::QrCode => (Rgb([59, 24, 17]), Rgb([224, 93, 68]), Rgb([253, 210, 201])),
         SecretKind::HostPath | SecretKind::HighEntropy | SecretKind::Manual => (
             Rgb([36, 35, 31]),
             Rgb([138, 135, 126]),

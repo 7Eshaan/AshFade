@@ -71,6 +71,7 @@ fn foreground_bounds(image: &RgbImage) -> Option<BBox> {
         return None;
     }
     let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    let max_area = pixels / 2;
     for (y, row) in image
         .as_raw()
         .as_chunks::<3>()
@@ -83,6 +84,9 @@ fn foreground_bounds(image: &RgbImage) -> Option<BBox> {
             top = top.min(y as u32);
             right = right.max(row.iter().rposition(|p| *p != bg.0)? as u32 + 1);
             bottom = y as u32 + 1;
+            if u64::from(right - left) * u64::from(bottom - top) > max_area {
+                return None;
+            }
         }
     }
     if left >= right || top >= bottom {
@@ -184,22 +188,28 @@ impl OcrsBackend {
             return Ok(OcrOutput::default());
         }
 
-        let mut work = if scale > 1 {
-            std::borrow::Cow::Owned(image::imageops::resize(
+        let work = if scale > 1 {
+            let mut resized = image::imageops::resize(
                 image,
                 orig_w.saturating_mul(scale),
                 orig_h.saturating_mul(scale),
                 FilterType::CatmullRom,
-            ))
+            );
+            if invert_dark {
+                for channel in resized.as_mut() {
+                    *channel = 255 - *channel;
+                }
+            }
+            std::borrow::Cow::Owned(resized)
+        } else if invert_dark {
+            // Single-pass inversion into a fresh buffer avoids clone + mutate double memory pass.
+            let inverted: Vec<u8> = image.as_raw().iter().map(|&c| 255 - c).collect();
+            let buf = RgbImage::from_raw(orig_w, orig_h, inverted)
+                .ok_or_else(|| OcrError::Backend("failed to invert image buffer".into()))?;
+            std::borrow::Cow::Owned(buf)
         } else {
             std::borrow::Cow::Borrowed(image)
         };
-
-        if invert_dark {
-            for channel in work.to_mut().as_mut() {
-                *channel = 255 - *channel;
-            }
-        }
 
         let img_source = ImageSource::from_bytes(work.as_raw(), work.dimensions())
             .map_err(|err| OcrError::Backend(format!("creating OCR image source: {err}")))?;
@@ -226,13 +236,14 @@ impl OcrsBackend {
         }
 
         // Merge fragmented lines that `ocrs.find_text_lines` split along the same visual row
-        // (e.g., `Authorization:` + `Bearer` + `<token>`), then rejoin tight/underscore-split tokens.
+        // (e.g., `Authorization:` + `Bearer` + `<token>`), rejoin tight/underscore-split tokens,
+        // and then repair assignments (`KEY-val`, `KEY:"val"`) on the rejoined words.
         let mut lines = merge_colinear_lines(lines);
         for line in &mut lines {
-            for word in &mut line.words {
+            let mut rejoined = rejoin_tight_words(std::mem::take(&mut line.words), &work, scale);
+            for word in &mut rejoined {
                 repair_assignment(word, &work, scale);
             }
-            let rejoined = rejoin_tight_words(std::mem::take(&mut line.words), &work, scale);
             if let Some(bbox) = rejoined.iter().map(|w| w.bbox).reduce(BBox::union) {
                 line.bbox = bbox;
             }
@@ -482,7 +493,7 @@ fn looks_like_equals(cell: BBox, work: &RgbImage, scale: u32) -> bool {
 }
 
 fn repair_assignment(word: &mut Word, pixels: &RgbImage, scale: u32) {
-    if !word.text.contains(['-', '=']) || word.char_boxes.len() != word.text.chars().count() {
+    if !word.text.contains(['-', '=', ':']) || word.char_boxes.len() != word.text.chars().count() {
         return;
     }
     let mut chars: Vec<_> = word.text.chars().collect();
@@ -692,8 +703,29 @@ fn should_retry_upscaled(output: &OcrOutput) -> bool {
 }
 
 fn is_better_ocr_pass(candidate: &OcrOutput, baseline: &OcrOutput) -> bool {
-    candidate.lines.len() >= baseline.lines.len()
-        && count_uncertain_glyphs(candidate) <= count_uncertain_glyphs(baseline)
+    let cand_uncertain = count_uncertain_glyphs(candidate);
+    let base_uncertain = count_uncertain_glyphs(baseline);
+    if cand_uncertain > base_uncertain
+        || candidate.lines.len().saturating_add(1) < baseline.lines.len()
+    {
+        return false;
+    }
+    if cand_uncertain < base_uncertain {
+        return true;
+    }
+    let cand_chars: usize = candidate
+        .lines
+        .iter()
+        .flat_map(|l| &l.words)
+        .map(|w| w.text.len())
+        .sum();
+    let base_chars: usize = baseline
+        .lines
+        .iter()
+        .flat_map(|l| &l.words)
+        .map(|w| w.text.len())
+        .sum();
+    cand_chars >= base_chars
 }
 
 fn count_uncertain_glyphs(output: &OcrOutput) -> usize {
@@ -702,12 +734,34 @@ fn count_uncertain_glyphs(output: &OcrOutput) -> usize {
         .iter()
         .flat_map(|line| line.words.iter())
         .map(|w| {
-            // Skip real URL query markers (`?` followed by `key=`); count uncertain `?` glyphs.
+            // Skip URLs, Rust `foo?;`, TS `a?.b`, and plain English questions (`sure?`).
             if w.text.contains("://") {
-                0
-            } else {
-                w.text.bytes().filter(|&b| b == b'?').count()
+                return 0;
             }
+            let bytes = w.text.as_bytes();
+            bytes
+                .iter()
+                .enumerate()
+                .filter(|&(i, &b)| {
+                    if b != b'?' {
+                        return false;
+                    }
+                    let next = bytes.get(i + 1).copied();
+                    // Ignore Rust `?;` / `?)` / `?,` and TypeScript `?.`.
+                    if matches!(next, Some(b';' | b'.' | b')' | b',')) {
+                        return false;
+                    }
+                    // Ignore trailing `?` on short plain-word English questions (`sure?`, `"why?"`).
+                    if matches!(next, None | Some(b'"' | b'\''))
+                        && bytes[..i]
+                            .iter()
+                            .all(|c| c.is_ascii_alphabetic() || *c == b'"' || *c == b'\'')
+                    {
+                        return false;
+                    }
+                    true
+                })
+                .count()
         })
         .sum()
 }

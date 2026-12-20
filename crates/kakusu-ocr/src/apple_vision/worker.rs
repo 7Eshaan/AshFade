@@ -1,52 +1,89 @@
-//! One native request at a time, including the cold start. Only readiness
-//! tickets queue behind a slow request. A screenshot stays with its caller
-//! until the worker is available, and a late result has no other recipient.
+//! Serialized native Apple Vision worker with bounded caller wait and zero queue bloat.
+//!
+//! Only one native Vision request executes at a time (including cold ANE warm-up).
+//! Callers wait on a `Condvar` until the worker is primed and idle; if a caller times out,
+//! it exits immediately without leaving stale tickets behind in a channel.
 
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use kakusu_core::OcrError;
 
 type Task = Box<dyn FnOnce() + Send>;
 
-struct Ticket {
-    ready: Sender<()>,
-    task: Receiver<Task>,
+struct Gate {
+    primed: bool,
+    busy: bool,
+    alive: bool,
 }
 
-pub(super) struct Worker(mpsc::SyncSender<Ticket>);
+pub(super) struct Worker {
+    gate: Arc<(Mutex<Gate>, Condvar)>,
+    tx: Sender<Task>,
+}
 
 fn unavailable() -> OcrError {
     OcrError::Backend("Apple Vision worker unavailable".into())
 }
 
+fn timed_out() -> OcrError {
+    OcrError::Backend("Apple Vision timed out. Retry or select the offline ocrs engine.".into())
+}
+
 fn wait<T>(rx: &Receiver<T>, budget: Duration) -> Result<T, OcrError> {
     rx.recv_timeout(budget).map_err(|error| match error {
-        mpsc::RecvTimeoutError::Timeout => OcrError::Backend(
-            "Apple Vision timed out. Retry or select the offline ocrs engine.".into(),
-        ),
+        mpsc::RecvTimeoutError::Timeout => timed_out(),
         mpsc::RecvTimeoutError::Disconnected => unavailable(),
     })
 }
 
 impl Worker {
     pub(super) fn start(prime: impl FnOnce() + Send + 'static) -> Result<Self, OcrError> {
-        // Bound even the small readiness queue if the framework never returns.
-        let (queue, tickets) = mpsc::sync_channel::<Ticket>(8);
+        let gate = Arc::new((
+            Mutex::new(Gate {
+                primed: false,
+                busy: false,
+                alive: true,
+            }),
+            Condvar::new(),
+        ));
+        let (tx, rx) = mpsc::channel::<Task>();
+        let worker_gate = Arc::clone(&gate);
+
         std::thread::Builder::new()
             .name("kakusu-vision".into())
             .spawn(move || {
                 prime();
-                for ticket in tickets {
-                    if ticket.ready.send(()).is_ok()
-                        && let Ok(task) = ticket.task.recv()
-                    {
-                        task();
+                {
+                    let (lock, cvar) = &*worker_gate;
+                    if let Ok(mut g) = lock.lock() {
+                        g.primed = true;
+                        cvar.notify_all();
                     }
+                }
+                while let Ok(task) = rx.recv() {
+                    task();
+                    let (lock, cvar) = &*worker_gate;
+                    if let Ok(mut g) = lock.lock() {
+                        g.busy = false;
+                        cvar.notify_one();
+                    }
+                }
+                let (lock, cvar) = &*worker_gate;
+                if let Ok(mut g) = lock.lock() {
+                    g.alive = false;
+                    g.busy = false;
+                    cvar.notify_all();
                 }
             })
             .map_err(|_| unavailable())?;
-        Ok(Self(queue))
+
+        Ok(Self { gate, tx })
+    }
+
+    pub(super) fn is_primed(&self) -> bool {
+        self.gate.0.lock().is_ok_and(|g| g.primed)
     }
 
     pub(super) fn run<T: Send + 'static>(
@@ -55,23 +92,50 @@ impl Worker {
         task: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, OcrError> {
         let start = Instant::now();
-        let (ready, available) = mpsc::channel();
-        let (dispatch, rx) = mpsc::channel();
-        self.0
-            .try_send(Ticket { ready, task: rx })
-            .map_err(|_| unavailable())?;
-        wait(&available, budget)?;
-        if start.elapsed() >= budget {
-            return Err(OcrError::Backend(
-                "Apple Vision timed out before dispatch".into(),
-            ));
+        {
+            let (lock, cvar) = &*self.gate;
+            let mut guard = lock.lock().map_err(|_| unavailable())?;
+            loop {
+                if !guard.alive {
+                    return Err(unavailable());
+                }
+                if guard.primed && !guard.busy {
+                    guard.busy = true;
+                    break;
+                }
+                let Some(remaining) = budget.checked_sub(start.elapsed()) else {
+                    return Err(timed_out());
+                };
+                if remaining.is_zero() {
+                    return Err(timed_out());
+                }
+                let (next, result) = cvar
+                    .wait_timeout(guard, remaining)
+                    .map_err(|_| unavailable())?;
+                guard = next;
+                if result.timed_out() && (!guard.primed || guard.busy) {
+                    return Err(timed_out());
+                }
+            }
         }
+
         let (reply, result) = mpsc::channel();
-        dispatch
+        if self
+            .tx
             .send(Box::new(move || {
                 let _ = reply.send(task());
             }))
-            .map_err(|_| unavailable())?;
+            .is_err()
+        {
+            let (lock, cvar) = &*self.gate;
+            if let Ok(mut g) = lock.lock() {
+                g.busy = false;
+                g.alive = false;
+                cvar.notify_all();
+            }
+            return Err(unavailable());
+        }
+
         wait(&result, budget.saturating_sub(start.elapsed()))
     }
 }
@@ -109,7 +173,10 @@ mod tests {
             });
             entered.recv_timeout(Duration::from_secs(2)).unwrap();
             assert!(first.join().unwrap().is_err());
-            assert!(worker.run(Duration::ZERO, || 22).is_err());
+            // Repeated timeouts must never poison or fill a fixed queue.
+            for _ in 0..16 {
+                assert!(worker.run(Duration::ZERO, || 22).is_err());
+            }
             release.send(()).unwrap();
             assert_eq!(worker.run(Duration::from_secs(2), || 33).unwrap(), 33);
         });

@@ -5,6 +5,7 @@
 //! `fetch-models` shells out to the system `curl` binary only during development
 //! or CI setup, verifying every downloaded file against a pinned SHA-256 digest.
 
+use std::collections::{HashMap, hash_map::Entry};
 use std::env;
 use std::fs;
 use std::io::Read;
@@ -110,6 +111,12 @@ fn fetch_models() -> Result<()> {
                     "--location",
                     "--silent",
                     "--show-error",
+                    "--connect-timeout",
+                    "15",
+                    "--max-time",
+                    "120",
+                    "--retry",
+                    "3",
                 ])
                 .arg(spec.url)
                 .stdout(output)
@@ -180,6 +187,42 @@ fn run_benchmarks() -> Result<()> {
 
 fn bundle_macos(extra_args: &[String]) -> Result<()> {
     let root = workspace_root()?;
+    let (release, bin_override, out_override) = parse_bundle_args(extra_args)?;
+    let bin_src = resolve_macos_binary(&root, release, bin_override)?;
+
+    let app_dir = match out_override {
+        Some(path) if path.is_absolute() => path,
+        Some(path) => root.join(path),
+        None => root.join("target/Kakusu.app"),
+    };
+    let parent_dir = app_dir
+        .parent()
+        .context("macOS bundle output path must have a parent directory")?;
+    fs::create_dir_all(parent_dir)?;
+    let bundle_name = app_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Kakusu.app");
+    // Stage into a sibling directory so an existing signed Mach-O binary is never
+    // overwritten in-place (Apple Silicon caches code-signature blobs per inode).
+    let stage_dir = parent_dir.join(format!(".{bundle_name}.{}.tmp", std::process::id()));
+    let _ = fs::remove_dir_all(&stage_dir);
+
+    let bundle_result = stage_macos_bundle(&root, &bin_src, &stage_dir, &app_dir);
+    if bundle_result.is_err() {
+        let _ = fs::remove_dir_all(&stage_dir);
+    }
+    bundle_result?;
+
+    println!(
+        "bundled macOS app -> {} (launch with `open {}`)",
+        app_dir.display(),
+        app_dir.display()
+    );
+    Ok(())
+}
+
+fn parse_bundle_args(extra_args: &[String]) -> Result<(bool, Option<PathBuf>, Option<PathBuf>)> {
     let mut release = false;
     let mut bin_override: Option<PathBuf> = None;
     let mut out_override: Option<PathBuf> = None;
@@ -202,40 +245,43 @@ fn bundle_macos(extra_args: &[String]) -> Result<()> {
         }
         idx += 1;
     }
+    Ok((release, bin_override, out_override))
+}
 
-    let bin_src = if let Some(path) = bin_override {
-        if path.is_absolute() {
+fn resolve_macos_binary(
+    root: &Path,
+    release: bool,
+    bin_override: Option<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(path) = bin_override {
+        return Ok(if path.is_absolute() {
             path
         } else {
             root.join(path)
-        }
-    } else {
-        let mut build_args = vec!["build", "-p", "kakusu-app"];
-        if release {
-            build_args.push("--release");
-        }
-        println!(
-            "building kakusu-app ({}) ...",
-            if release { "release" } else { "debug" }
-        );
-        let status = Command::new("cargo")
-            .args(&build_args)
-            .current_dir(&root)
-            .status()
-            .context("building kakusu-app for macOS bundle")?;
-        if !status.success() {
-            bail!("cargo build -p kakusu-app failed with status {status}");
-        }
-        let profile_dir = if release { "release" } else { "debug" };
-        root.join("target").join(profile_dir).join("kakusu-app")
-    };
+        });
+    }
+    let mut build_args = vec!["build", "-p", "kakusu-app"];
+    if release {
+        build_args.push("--release");
+    }
+    println!(
+        "building kakusu-app ({}) ...",
+        if release { "release" } else { "debug" }
+    );
+    let status = Command::new("cargo")
+        .args(&build_args)
+        .current_dir(root)
+        .status()
+        .context("building kakusu-app for macOS bundle")?;
+    if !status.success() {
+        bail!("cargo build -p kakusu-app failed with status {status}");
+    }
+    let profile_dir = if release { "release" } else { "debug" };
+    Ok(root.join("target").join(profile_dir).join("kakusu-app"))
+}
 
-    let app_dir = match out_override {
-        Some(path) if path.is_absolute() => path,
-        Some(path) => root.join(path),
-        None => root.join("target/Kakusu.app"),
-    };
-    let contents_dir = app_dir.join("Contents");
+fn stage_macos_bundle(root: &Path, bin_src: &Path, stage_dir: &Path, app_dir: &Path) -> Result<()> {
+    let contents_dir = stage_dir.join("Contents");
     let macos_dir = contents_dir.join("MacOS");
     let resources_dir = contents_dir.join("Resources");
 
@@ -243,32 +289,37 @@ fn bundle_macos(extra_args: &[String]) -> Result<()> {
     fs::create_dir_all(&resources_dir)?;
 
     let bin_dst = macos_dir.join("Kakusu");
-    fs::copy(&bin_src, &bin_dst)
+    fs::copy(bin_src, &bin_dst)
         .with_context(|| format!("copying {} -> {}", bin_src.display(), bin_dst.display()))?;
 
-    write_macos_icns(&root, &resources_dir.join("Kakusu.icns"))?;
+    write_macos_icns(root, &resources_dir.join("Kakusu.icns"))?;
     write_macos_plist(&contents_dir.join("Info.plist"))?;
 
     // Best-effort ad-hoc codesign so macOS keeps Screen Recording TCC permissions consistent.
     if let Ok(status) = Command::new("codesign")
-        .args(["--force", "--deep", "--sign", "-"])
-        .arg(&app_dir)
+        .args(["--force", "--sign", "-"])
+        .arg(stage_dir)
         .status()
         && !status.success()
     {
         eprintln!("warning: ad-hoc codesign exited with {status} (continuing)");
     }
 
-    println!(
-        "bundled macOS app -> {} (launch with `open {}`)",
-        app_dir.display(),
-        app_dir.display()
-    );
-    Ok(())
+    if app_dir.exists() {
+        fs::remove_dir_all(app_dir)
+            .with_context(|| format!("removing previous bundle {}", app_dir.display()))?;
+    }
+    fs::rename(stage_dir, app_dir).with_context(|| {
+        format!(
+            "moving staged bundle {} -> {}",
+            stage_dir.display(),
+            app_dir.display()
+        )
+    })
 }
 
 fn write_macos_icns(root: &Path, icns_path: &Path) -> Result<()> {
-    let iconset_dir = root.join("target/Kakusu.iconset");
+    let iconset_dir = root.join(format!("target/Kakusu.{}.iconset", std::process::id()));
     let _ = fs::remove_dir_all(&iconset_dir);
     fs::create_dir_all(&iconset_dir)?;
     let icon_sizes: &[(&str, usize)] = &[
@@ -283,22 +334,29 @@ fn write_macos_icns(root: &Path, icns_path: &Path) -> Result<()> {
         ("icon_512x512.png", 512),
         ("icon_512x512@2x.png", 1024),
     ];
-    for &(name, px_size) in icon_sizes {
-        let png = render_macos_app_icon_png(px_size)?;
-        fs::write(iconset_dir.join(name), png)?;
-    }
 
-    let icon_status = Command::new("iconutil")
-        .args(["-c", "icns", "-o"])
-        .arg(icns_path)
-        .arg(&iconset_dir)
-        .status()
-        .context("running macOS `iconutil` to create Kakusu.icns")?;
+    let result = (|| -> Result<()> {
+        let mut rendered: HashMap<usize, Vec<u8>> = HashMap::new();
+        for &(name, px_size) in icon_sizes {
+            if let Entry::Vacant(entry) = rendered.entry(px_size) {
+                entry.insert(render_macos_app_icon_png(px_size)?);
+            }
+            fs::write(iconset_dir.join(name), &rendered[&px_size])?;
+        }
+
+        let icon_status = Command::new("iconutil")
+            .args(["-c", "icns", "-o"])
+            .arg(icns_path)
+            .arg(&iconset_dir)
+            .status()
+            .context("running macOS `iconutil` to create Kakusu.icns")?;
+        if !icon_status.success() {
+            bail!("iconutil failed with status {icon_status}");
+        }
+        Ok(())
+    })();
     let _ = fs::remove_dir_all(&iconset_dir);
-    if !icon_status.success() {
-        bail!("iconutil failed with status {icon_status}");
-    }
-    Ok(())
+    result
 }
 
 fn write_macos_plist(plist_path: &Path) -> Result<()> {
