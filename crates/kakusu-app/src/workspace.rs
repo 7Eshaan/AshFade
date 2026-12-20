@@ -3703,7 +3703,6 @@ impl KakusuWorkspace {
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
             .flex()
             .items_center()
-            .justify_between()
             .gap_3()
             .p_2p5()
             .rounded(px(7.0))
@@ -3715,6 +3714,9 @@ impl KakusuWorkspace {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
                     .gap_0p5()
                     .child(
                         div()
@@ -4166,7 +4168,7 @@ impl KakusuWorkspace {
             .child(Self::render_settings_toggle_row(
                 "set-barcodes",
                 "Detect 1D barcodes",
-                "Hide straight barcode patterns without decoding them",
+                "Hide barcodes without decoding them",
                 self.config.detect_barcodes,
                 pal,
                 |this, window, cx| {
