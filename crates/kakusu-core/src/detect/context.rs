@@ -35,7 +35,7 @@ static URL_CREDS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 /// Captures group 1 or 2: parameter name, group 3: parameter value only.
 static URL_QUERY_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(?:[?&][ \t]*(api[_-]?key|apikey|access[_-]?token|auth[_-]?token|auth|token|secret|client[_-]?secret|password|passwd|sig|signature|x[-–—_]amz[-–—_]signature|x[-–—_]amz[-–—_]security[-–—_]token|x[-–—_]amz[-–—_]credential|key)|(?:^|[\s?&])(x[-–—_]amz[-–—_]signature|x[-–—_]amz[-–—_]security[-–—_]token|x[-–—_]amz[-–—_]credential))[ \t]*=[ \t]*([^&#\s"'<>]{6,})"#,
+        r#"(?i)(?:[?&][ \t]*([A-Za-z0-9._-]*?(?:api[_-]?key|apikey|token|secret|password|passwd|s[i1l]gnature|credential)[A-Za-z0-9._-]*|(?:[A-Za-z0-9._-]*[_-])?(?:sig|o?auth|key)(?:[_-][A-Za-z0-9._-]*)?)|(?:^|[\s?&])(x[-–—_]am[z2][-–—_](?:s[i1l]gnature|security[-–—_]token|credential)))[ \t]*=[ \t]*([^&#\s"'<>]{6,})"#,
     )
     .expect("valid URL query secret regex")
 });
@@ -126,6 +126,29 @@ fn is_harmless_key(key: &str) -> bool {
         "private_repo",
     ];
     HARMLESS.iter().any(|h| key.eq_ignore_ascii_case(h))
+}
+
+fn is_harmless_query_param(param: &str) -> bool {
+    const HARMLESS_QUERY: &[&str] = &[
+        "author",
+        "authors",
+        "design",
+        "assign",
+        "assignee",
+        "signal",
+        "signup",
+        "sign_up",
+        "signin",
+        "sign_in",
+        "signout",
+        "sign_out",
+        "auth_type",
+        "auth_mode",
+        "auth_method",
+        "signature_type",
+    ];
+    (!param.eq_ignore_ascii_case("key") && is_harmless_key(param))
+        || HARMLESS_QUERY.iter().any(|h| param.eq_ignore_ascii_case(h))
 }
 
 fn detect_assignments(text: &str, matches: &mut Vec<TextMatch>) {
@@ -233,7 +256,10 @@ impl Detector for ContextDetector {
                 };
                 let Some(val) = caps.get(3) else { continue };
                 let val_str = val.as_str();
-                if is_placeholder_value(val_str) || val_str.starts_with('$') {
+                if is_harmless_query_param(param.as_str())
+                    || is_placeholder_value(val_str)
+                    || val_str.starts_with('$')
+                {
                     continue;
                 }
                 // For bare `key=...` in URLs, require digits or >= 16 chars to avoid harmless words.
@@ -346,10 +372,18 @@ mod tests {
         let slices: Vec<&str> = m.iter().map(|x| &url[x.span.clone()]).collect();
         assert_eq!(slices, vec!["fake_query_key_9988", "deadbeef0123456789"]);
 
-        let ocr_url = "https://api.acme-cloud.dev/v2/export?api_key=fake_url_secret_8842 X–Amz–Signature=deadbeef99887766";
+        let ocr_url = "https://api.acme-cloud.dev/v2/export?api_key=fake_url_secret_8842&X-Am2-S1gnature=deadbeef99887766";
         let m_ocr = det.detect(ocr_url, Preset::Balanced);
         let ocr_vals: Vec<&str> = m_ocr.iter().map(|x| &ocr_url[x.span.clone()]).collect();
         assert_eq!(ocr_vals, vec!["fake_url_secret_8842", "deadbeef99887766"]);
+
+        let ocr_url_space = "https://api.acme-cloud.dev/v2/export?api_key=fake_url_secret_8842 X–Amz–Signature=deadbeef99887766";
+        let m_ocr2 = det.detect(ocr_url_space, Preset::Balanced);
+        let ocr_vals2: Vec<&str> = m_ocr2
+            .iter()
+            .map(|x| &ocr_url_space[x.span.clone()])
+            .collect();
+        assert_eq!(ocr_vals2, vec!["fake_url_secret_8842", "deadbeef99887766"]);
 
         let curl = "curl -u admin:fakePass42 --token cli_secret_tok_7788 https://internal.dev";
         let m = det.detect(curl, Preset::Balanced);
@@ -364,9 +398,17 @@ mod tests {
             ),
             Vec::new()
         );
-        // Bare `?key=ascending` (short alphabetic word) should not be flagged.
+        let url_short = "https://api.dev/get?sig=deadbeef1234&auth=bearer998877&key=abc12345";
+        let m_short = det.detect(url_short, Preset::Balanced);
+        let short_vals: Vec<&str> = m_short.iter().map(|x| &url_short[x.span.clone()]).collect();
+        assert_eq!(short_vals, vec!["deadbeef1234", "bearer998877", "abc12345"]);
+
+        // Bare `?key=ascending` and harmless param names should not be flagged.
         assert_eq!(
-            det.detect("https://docs.dev/search?key=ascending", Preset::Balanced),
+            det.detect(
+                "https://docs.dev/search?key=ascending&author=alice123&design=modern99&signal=active123",
+                Preset::Balanced
+            ),
             Vec::new()
         );
     }
