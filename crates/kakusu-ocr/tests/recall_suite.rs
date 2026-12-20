@@ -291,6 +291,7 @@ fn recall_apple_vision_all_six_fixtures() {
         .run(&load_fixture("terminal_env_fake.png"), &config)
         .expect("vision terminal scan");
     assert_eq!(out.detections.len(), 5, "terminal={:?}", out.detections);
+    assert!(out.detections.iter().any(|d| d.kind == SecretKind::Email));
 
     // 2. Light dashboard (3 secrets; 127.0.0.1 allowlisted)
     let out = pipeline

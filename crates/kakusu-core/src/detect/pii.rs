@@ -16,6 +16,14 @@ static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid email regex")
 });
 
+// OCR can replace @ with a round glyph or split punctuation into separate
+// words. Only relax the address shape after an explicit email field label.
+// Keep offsets in the original document and never consume a neighboring row.
+static EMAIL_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?im)(?:^|[\s{,"'_.-])e[ _-]?ma[i1l][l1i](?:[_ -]address)?["']?[ \t]*[=:][ \t]*["']?([a-z0-9_%+]+(?:[ \t]*[.@＠?·–—-][ \t]*[a-z0-9_%+]+)+)"#)
+        .expect("valid email field regex")
+});
+
 static IPV4_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b").expect("valid ipv4 regex")
 });
@@ -104,6 +112,22 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
                 });
             }
         }
+    }
+
+    for caps in EMAIL_FIELD_RE.captures_iter(text) {
+        let Some(value) = caps.get(1) else { continue };
+        let raw = value.as_str();
+        if !(raw.contains(['@', '＠']) || raw.contains('.') && raw.len() >= 6)
+            || matches.iter().any(|m| m.span == value.range())
+        {
+            continue;
+        }
+        matches.push(TextMatch {
+            span: value.range(),
+            kind: SecretKind::Email,
+            confidence: Confidence::Medium,
+            reason: "Address in an email field".into(),
+        });
     }
 
     for caps in PHONE_RE.captures_iter(text) {
@@ -248,6 +272,31 @@ mod tests {
             .map(|m| &text[m.span])
             .collect();
         assert_eq!(found, ["dev@widget.test", "qa@widget.test"]);
+    }
+
+    #[test]
+    fn damaged_email_requires_a_label_and_stays_inside_the_value() {
+        for address in [
+            "fake.dev0widget.test",
+            "fake.dev @ widget . test",
+            "fake.dev＠widget–corp.test",
+            "fake.dev@widget.test",
+        ] {
+            let text = format!("✓ ADMIN_EMAIL={address} PORT=8000");
+            let found = PiiDetector.detect(&text, Preset::Balanced);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].kind, SecretKind::Email);
+            assert_eq!(&text[found[0].span.clone()], address);
+            assert_eq!(PiiDetector.detect(&text, Preset::Minimal), Vec::new());
+        }
+        for safe in [
+            "EMAIL_ENABLED=true",
+            "EMAIL=\nwidget.test",
+            "FILE=report.csv",
+            "EMAIL=redacted",
+        ] {
+            assert_eq!(PiiDetector.detect(safe, Preset::Balanced), Vec::new());
+        }
     }
 
     #[test]
