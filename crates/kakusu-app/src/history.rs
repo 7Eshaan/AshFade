@@ -1,4 +1,4 @@
-//! Bounded undo/redo stack for detection edits (toggles, manual boxes, removals, preset switches).
+//! Bounded undo/redo stack for detection edits (toggles, manual boxes, removals).
 
 const MAX_HISTORY: usize = 64;
 
@@ -48,11 +48,6 @@ impl<T: Clone> History<T> {
 
     pub(crate) const fn can_redo(&self) -> bool {
         !self.redo_stack.is_empty()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.undo_stack.clear();
-        self.redo_stack.clear();
     }
 }
 

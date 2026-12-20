@@ -117,14 +117,23 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `←` / `→` in Split | Move the divider by 10 percentage points. Copy and Save always use the redacted image. |
 | `H` | Show / hide detection overlay outlines for a pure clean preview |
 | `Click box` | Toggle a detection, hover for the reason, or right-click a text finding for exception options |
-| `Drag on image` | Add a manual redaction region (`Right-click` to delete) |
+| `J` / `K` | Zoom to the next / previous finding, starting with lower confidence findings on `J` |
+| `X` | Skip or hide the selected finding. In a PNG recheck, add a box or restore a skipped region. |
+| `A` | Hide all exact OCR matches for the selected text in one undo step |
+| `V` | Check the rendered PNG locally |
+| `Drag on image` | Draw a manual box. Drag the box to move it or a corner to resize it. Right-click to delete. |
 | `⌘Z` / `⌘⇧Z` | Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z` on Windows/Linux) |
 | `⌘S` / `Ctrl+S` | Save clean metadata-free PNG to disk |
 | `⌘O` / `Ctrl+O` | Open image file |
 | `⌘⇧6` / `Ctrl+Shift+6` | Multi-monitor interactive crosshair region-selection capture (`Enter` for full screen, `Esc` to cancel) |
 | `⌘+` / `⌘-` / `⌘0` | Zoom in / out / fit (`Cmd/Ctrl + Scroll` to zoom, scroll or middle-drag to pan) |
 | `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, Regional PII packs, padding, Allowlist) |
-| `Esc` | Close settings / clear screenshot from memory (press again to hide window to menu bar / Dock; `⌘Q` / `Ctrl+Q` quits) |
+| `Esc` | Close Settings, cancel a drag, or finish review and fit the image. Outside review, clear the image, then press again to hide the window. |
+| `⌘Q` / `Ctrl+Q` | Quit Kakusu |
+
+**Guided review** works in Original and Redacted. Press `J` to start. Use `Space` to compare the selected region before deciding whether to hide it. **Hide all matches** is available when a finding maps to one recognized value. It searches the current OCR text for that exact sequence, including inside longer strings. Different casing or OCR mistakes can leave copies unmatched. Your edits stay with this image through rescans. If Kakusu can’t confidently match a skipped finding after new OCR, it hides that finding again.
+
+**Check PNG** scans the rendered export in memory with your current settings. Use `J` and `K` to inspect possible PNG matches and any skipped source regions that still need review. Press `X` to hide a region, then `V` to check again. This optional check never copies or saves the image. OCR can miss the same text twice, so inspect the full preview before sharing.
 
 **Auto-Watch** is opt-in from the header or tray. When a new clipboard image contains findings, Kakusu tries to replace it with a redacted image. The jade checkmark signals a completed copy. **Auto-Copy on paste** applies only to pasted images. Both recheck the clipboard and active settings before writing. Another app can still change the clipboard between the final check and the write.
 

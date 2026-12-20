@@ -7,6 +7,12 @@
 //! - Smooth cubic ease-out laser scanline with staggered detection reveal and Retina menu bar
 //!   scanning / checkmark draw-in animations.
 
+mod edits;
+mod review;
+
+use edits::Edits;
+use review::{EditDrag, Review};
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
@@ -193,8 +199,11 @@ struct LoadedImage {
     preview_scratch: RgbImage,
     ocr: Option<OcrOutput>,
     detections: Vec<Detection>,
+    automatic_len: usize,
     matched_texts: HashMap<BBox, String>,
-    history: History<Vec<Detection>>,
+    history: History<Edits>,
+    edits: Edits,
+    ocr_generation: u64,
     backend_name: Option<&'static str>,
     scan_ms: Option<u128>,
 }
@@ -221,6 +230,8 @@ pub(crate) struct KakusuWorkspace {
     engine: OcrEngineHandle,
     config: AppConfig,
     session: Option<LoadedImage>,
+    review: Review,
+    edit_drag: Option<EditDrag>,
     image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     drag_selection: Option<DragSelection>,
     pan_drag: Option<(Point<Pixels>, (f32, f32))>,
@@ -264,7 +275,10 @@ impl KakusuWorkspace {
 
         let watch_task = Self::spawn_auto_watch_loop(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && this.compare.held() {
+            if !window.is_window_active() {
+                this.edit_drag = None;
+                this.drag_selection = None;
+                this.pan_drag = None;
                 this.compare.cancel();
                 cx.notify();
             }
@@ -277,6 +291,8 @@ impl KakusuWorkspace {
             engine,
             config,
             session: None,
+            review: Review::default(),
+            edit_drag: None,
             image_bounds: Rc::new(Cell::new(None)),
             drag_selection: None,
             pan_drag: None,
@@ -494,12 +510,19 @@ impl KakusuWorkspace {
         .detach();
     }
 
+    fn export_error(&self, automatic: bool) -> Option<&'static str> {
+        if self.edit_drag.is_some() || self.drag_selection.is_some() {
+            return Some("Finish or cancel the current edit before exporting.");
+        }
+        self.scan.export_error(automatic)
+    }
+
     fn handle_save_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session.as_ref() else {
             self.show_toast("Paste or open a screenshot first", true, window, cx);
             return;
         };
-        if let Some(message) = self.scan.export_error(false) {
+        if let Some(message) = self.export_error(false) {
             self.show_toast(message, true, window, cx);
             return;
         }
@@ -567,8 +590,11 @@ impl KakusuWorkspace {
             preview_scratch: RgbImage::default(),
             ocr: None,
             detections: Vec::new(),
+            automatic_len: 0,
             matched_texts: HashMap::new(),
             history: History::default(),
+            edits: Edits::default(),
+            ocr_generation: generation,
             backend_name: None,
             scan_ms: None,
         });
@@ -646,28 +672,24 @@ impl KakusuWorkspace {
                 view.desktop.set_resting_icon(view.config.auto_watch);
 
                 if let Ok((scan, redacted_render)) = scan_outcome {
+                    view.edit_drag = None;
+                    view.hovered_detection = None;
                     let found_any = !scan.detections.is_empty();
                     if let Some(session) = view.session.as_mut() {
                         if let Some(old) = session.redacted_render.replace(redacted_render) {
                             cx.drop_image(old, Some(window));
                         }
                         session.ocr = Some(scan.ocr);
-                        let manual = session
-                            .detections
-                            .iter()
-                            .filter(|d| d.kind == SecretKind::Manual)
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        session.detections = scan.detections;
-                        session.detections.extend(manual);
-                        session.matched_texts = scan.matched_texts;
-                        session.history.clear();
+                        session.ocr_generation = generation;
+                        session.replace_findings(scan.detections, scan.matched_texts);
                         session.backend_name = Some(scan.backend_name);
                         session.scan_ms = Some(scan.elapsed_ms);
                     }
                     if style != view.config.style
                         || view.session.as_ref().is_some_and(|s| {
-                            s.detections.iter().any(|d| d.kind == SecretKind::Manual)
+                            s.detections
+                                .iter()
+                                .any(|d| d.kind == SecretKind::Manual || !d.enabled)
                         })
                     {
                         view.rebuild_redacted_preview(window, cx);
@@ -788,10 +810,16 @@ impl KakusuWorkspace {
     }
 
     fn rebuild_redacted_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.selected.is_none() || self.scan == ScanState::Reviewed {
+            self.exit_active_review(cx);
+        }
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        self.review.invalidate();
+        self.edit_drag = None;
         self.scan.edited();
+        self.copied_confirm = false;
         let new_render = render_preview(
             &session.original,
             &session.detections,
@@ -828,7 +856,7 @@ impl KakusuWorkspace {
             self.show_toast("Paste a screenshot first", true, window, cx);
             return false;
         };
-        if let Some(message) = self.scan.export_error(job.is_some()) {
+        if let Some(message) = self.export_error(job.is_some()) {
             self.show_toast(message, true, window, cx);
             return false;
         }
@@ -853,7 +881,7 @@ impl KakusuWorkspace {
                         let msg = if self.scan == ScanState::Reviewed {
                             format!("Copied after manual review · {enabled_count} hidden")
                         } else if enabled_count == 0 {
-                            format!("{prefix} · 0 secrets found")
+                            format!("{prefix} · 0 regions hidden")
                         } else {
                             format!("{prefix} · {enabled_count} hidden · metadata stripped")
                         };
@@ -900,8 +928,8 @@ impl KakusuWorkspace {
         if let Some(session) = self.session.as_mut()
             && index < session.detections.len()
         {
-            session.history.push(session.detections.clone());
-            session.detections[index].enabled = !session.detections[index].enabled;
+            session.checkpoint();
+            session.set_enabled(index, !session.detections[index].enabled);
             self.rebuild_redacted_preview(window, cx);
         }
     }
@@ -921,10 +949,14 @@ impl KakusuWorkspace {
             return;
         };
 
-        if det.kind == SecretKind::Manual {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| index >= s.automatic_len)
+        {
             if let Some(session) = self.session.as_mut() {
-                session.history.push(session.detections.clone());
-                session.detections.remove(index);
+                session.change_manual(index, None);
+                self.exit_active_review(cx);
                 self.hovered_detection = None;
                 self.rebuild_redacted_preview(window, cx);
             }
@@ -1024,10 +1056,10 @@ impl KakusuWorkspace {
             .iter()
             .any(|d| d.kind == kind && d.enabled);
         let next_state = !any_enabled;
-        session.history.push(session.detections.clone());
-        for det in &mut session.detections {
-            if det.kind == kind {
-                det.enabled = next_state;
+        session.checkpoint();
+        for i in 0..session.detections.len() {
+            if session.detections[i].kind == kind {
+                session.set_enabled(i, next_state);
             }
         }
         self.rebuild_redacted_preview(window, cx);
@@ -1046,36 +1078,36 @@ impl KakusuWorkspace {
         if let Some(session) = self.session.as_mut()
             && let Some(ocr) = session.ocr.as_ref()
         {
-            session.history.push(session.detections.clone());
             let (mut next, matched_texts) =
                 run_detectors_on_ocr(ocr, &session.original, &self.config, refresh_qr);
-            next.extend(
-                session
-                    .detections
-                    .iter()
-                    .filter(|d| {
-                        d.kind == SecretKind::Manual
-                            || (!refresh_qr
-                                && self.config.detect_qr_codes
-                                && d.kind == SecretKind::QrCode)
-                    })
-                    .cloned(),
-            );
+            if !refresh_qr && self.config.detect_qr_codes {
+                next.extend(
+                    session
+                        .detections
+                        .iter()
+                        .take(session.automatic_len)
+                        .filter(|d| d.kind == SecretKind::QrCode)
+                        .cloned(),
+                );
+            }
             next.sort_by_key(|d| (d.rect.y, d.rect.x));
-            session.detections = next;
-            session.matched_texts = matched_texts;
+            session.replace_findings(next, matched_texts);
+            self.exit_active_review(cx);
             self.hovered_detection = None;
             self.rebuild_redacted_preview(window, cx);
         } else {
+            self.exit_active_review(cx);
             cx.notify();
         }
     }
 
     fn handle_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.session.as_mut()
-            && let Some(previous) = session.history.undo(session.detections.clone())
+            && let Some(previous) = session.history.undo(session.edits.clone())
         {
-            session.detections = previous;
+            session.edits = previous;
+            session.apply_edits();
+            self.exit_active_review(cx);
             self.hovered_detection = None;
             self.rebuild_redacted_preview(window, cx);
         }
@@ -1083,9 +1115,11 @@ impl KakusuWorkspace {
 
     fn handle_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.session.as_mut()
-            && let Some(next) = session.history.redo(session.detections.clone())
+            && let Some(next) = session.history.redo(session.edits.clone())
         {
-            session.detections = next;
+            session.edits = next;
+            session.apply_edits();
+            self.exit_active_review(cx);
             self.hovered_detection = None;
             self.rebuild_redacted_preview(window, cx);
         }
@@ -1118,6 +1152,8 @@ impl KakusuWorkspace {
         self.settings_open = !self.settings_open;
         if self.settings_open {
             self.compare.cancel();
+            self.edit_drag = None;
+            self.drag_selection = None;
             self.settings_generation = self.settings_generation.wrapping_add(1);
         }
         cx.notify();
@@ -1126,6 +1162,7 @@ impl KakusuWorkspace {
     fn handle_toggle_overlays(&mut self, cx: &mut Context<Self>) {
         self.show_overlays = !self.show_overlays;
         if !self.show_overlays {
+            self.edit_drag = None;
             self.hovered_detection = None;
         }
         cx.notify();
@@ -1177,10 +1214,11 @@ impl KakusuWorkspace {
     fn retry_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.session.as_mut() {
             session.ocr = None;
-            session.matched_texts.clear();
             let original = Arc::clone(&session.original);
             self.scan_generation = self.scan_generation.wrapping_add(1);
             let generation = self.scan_generation;
+            self.exit_active_review(cx);
+            self.edit_drag = None;
             self.scan = ScanState::Pending;
             self.copied_confirm = false;
             self.show_scan_spinner = false;
@@ -1275,6 +1313,9 @@ impl KakusuWorkspace {
     }
 
     fn set_zoom(&mut self, next_zoom: f32, cx: &mut Context<Self>) {
+        if self.drag_selection.is_some() || self.edit_drag.is_some() {
+            return;
+        }
         let clamped = next_zoom.clamp(0.5, 4.0);
         if (clamped - self.zoom).abs() < 0.005 {
             return;
@@ -1307,7 +1348,7 @@ impl KakusuWorkspace {
     }
 
     fn handle_canvas_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        if self.session.is_none() {
+        if self.session.is_none() || self.edit_drag.is_some() || self.drag_selection.is_some() {
             return;
         }
         let (dx, dy) = match event.delta {
@@ -1337,6 +1378,11 @@ impl KakusuWorkspace {
         // The focusable slider disappears when leaving Split. Keep the workspace
         // in the dispatch tree for the next shortcut.
         self.focus_handle.focus(window, cx);
+        self.edit_drag = None;
+        if mode == ViewMode::Split || (mode == ViewMode::Original && self.review.selected.is_none())
+        {
+            self.exit_active_review(cx);
+        }
         self.view_mode = mode;
         self.drag_selection = None;
         self.compare.cancel();
@@ -1404,6 +1450,11 @@ impl KakusuWorkspace {
     }
 
     fn handle_root_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.edit_drag {
+            drag.update(event.position);
+            cx.notify();
+            return;
+        }
         if let Some((start_pos, start_pan)) = self.pan_drag {
             let limit = 480.0 * self.zoom.max(1.0);
             let dx = f32::from(event.position.x) - f32::from(start_pos.x);
@@ -1434,6 +1485,11 @@ impl KakusuWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(mut drag) = self.edit_drag.take() {
+            drag.update(event.position);
+            self.commit_drag(drag, window, cx);
+            return;
+        }
         if self.pan_drag.take().is_some() {
             cx.notify();
             return;
@@ -1452,14 +1508,7 @@ impl KakusuWorkspace {
         if let Some(rect) = self.drag_to_image_bbox(drag)
             && let Some(session) = self.session.as_mut()
         {
-            session.history.push(session.detections.clone());
-            session.detections.push(Detection {
-                kind: SecretKind::Manual,
-                confidence: Confidence::High,
-                rect,
-                reason: "Manual region added by user".into(),
-                enabled: true,
-            });
+            session.add_manual(rect);
             self.rebuild_redacted_preview(window, cx);
             return;
         }
@@ -1528,11 +1577,19 @@ impl KakusuWorkspace {
             cx.notify();
             return;
         }
+        if self.edit_drag.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.drag_selection.is_some() || self.compare.held() || self.pan_drag.is_some() {
             self.drag_selection = None;
             self.compare.cancel();
             self.pan_drag = None;
             cx.notify();
+            return;
+        }
+        if self.review.active() {
+            self.finish_review(cx);
             return;
         }
         if self.session.is_some() {
@@ -1564,6 +1621,8 @@ impl KakusuWorkspace {
     }
 
     fn release_gpu_textures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review.reset();
+        self.edit_drag = None;
         if let Some(session) = self.session.take() {
             cx.drop_image(session.original_render, Some(window));
             if let Some(redacted) = session.redacted_render {
@@ -1609,7 +1668,7 @@ impl KakusuWorkspace {
     fn compute_fit_rect(img_w: u32, img_h: u32, window: &Window) -> (f32, f32, f32) {
         let vp = window.viewport_size();
         let avail_w = (f32::from(vp.width) - 72.0).max(240.0);
-        let avail_h = (f32::from(vp.height) - 210.0).max(160.0);
+        let avail_h = (f32::from(vp.height) - 250.0).max(160.0);
         let iw = (img_w as f32).max(1.0);
         let ih = (img_h as f32).max(1.0);
         let scale = (avail_w / iw).min(avail_h / ih).min(2.0);
@@ -2538,6 +2597,8 @@ impl KakusuWorkspace {
             .id("screenshot-stage")
             .ml(px(self.pan.0))
             .mt(px(self.pan.1))
+            .mr(px(-self.pan.0))
+            .mb(px(-self.pan.1))
             .when(split, |stage| {
                 let increment = cx.weak_entity();
                 let decrement = cx.weak_entity();
@@ -2600,6 +2661,7 @@ impl KakusuWorkspace {
             })
             .child(bounds_tracker)
             .children(overlays)
+            .when_some(self.check_overlay(scale, pal), gpui::ParentElement::child)
             .when_some(scanline, gpui::ParentElement::child)
             .when_some(drag_preview, gpui::ParentElement::child)
     }
@@ -2652,6 +2714,7 @@ impl KakusuWorkspace {
                     )
                     .child(self.render_canvas_hud(pal, cx)),
             )
+            .child(self.render_review(session, pal, cx))
             .child(self.render_unified_inspector_bar(session, pal, cx))
     }
 
@@ -2914,22 +2977,12 @@ impl KakusuWorkspace {
             .into_any_element()
     }
 
-    fn render_detection_box(
-        &self,
-        idx: usize,
-        det: &Detection,
-        scale: f32,
-        display_h: f32,
-        pal: &Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let left = det.rect.x as f32 * scale;
-        let top = det.rect.y as f32 * scale;
-        let width = (det.rect.width as f32 * scale).max(8.0);
-        let height = (det.rect.height as f32 * scale).max(8.0);
-        let is_hovered = self.hovered_detection == Some(idx);
-        let any_hovered = self.hovered_detection.is_some();
+    fn drag_rect(&self, idx: usize) -> Option<BBox> {
+        self.edit_drag.filter(|d| d.index == idx).map(|d| d.rect)
+    }
 
+    fn detection_opacity(&self, top: f32, display_h: f32, is_hovered: bool) -> f32 {
+        let any_hovered = self.hovered_detection.is_some() || self.review.selected.is_some();
         // Progressive scanline reveal: boxes light up smoothly as the vermilion beam sweeps past.
         let reveal_opacity = match self.scan_anim_progress {
             Some(progress) => {
@@ -2939,12 +2992,35 @@ impl KakusuWorkspace {
             None => 1.0,
         };
         // Hover-Spotlight: dim sibling boxes gently so the inspected secret stands out cleanly.
-        let box_opacity = if any_hovered && !is_hovered {
+        if any_hovered && !is_hovered {
             reveal_opacity * 0.32
         } else {
             reveal_opacity
-        };
+        }
+    }
 
+    fn render_detection_box(
+        &self,
+        idx: usize,
+        det: &Detection,
+        scale: f32,
+        display_h: f32,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.review.selected == Some(idx);
+        let manual = self
+            .session
+            .as_ref()
+            .is_some_and(|s| idx >= s.automatic_len);
+        let rect = self.drag_rect(idx).unwrap_or(det.rect);
+        let left = rect.x as f32 * scale;
+        let top = rect.y as f32 * scale;
+        let width = (rect.width as f32 * scale).max(8.0);
+        let height = (rect.height as f32 * scale).max(8.0);
+        let is_hovered = self.hovered_detection == Some(idx) || selected;
+
+        let box_opacity = self.detection_opacity(top, display_h, is_hovered);
         let (border, fill_color, chip_bg, chip_text) = if det.enabled {
             pal.kind_colors(det.kind)
         } else {
@@ -2960,10 +3036,20 @@ impl KakusuWorkspace {
 
         div()
             .id(("detection-box", idx))
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
+            .cursor(if manual {
+                gpui::CursorStyle::OpenHand
+            } else {
+                gpui::CursorStyle::PointingHand
             })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if manual {
+                        this.begin_edit(idx, None, event.position, cx);
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
@@ -2971,9 +3057,11 @@ impl KakusuWorkspace {
                     this.handle_right_click_detection(idx, window, cx);
                 }),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.handle_toggle_detection(idx, window, cx);
-            }))
+            .when(!manual, |el| {
+                el.on_click(cx.listener(move |this, _, window, cx| {
+                    this.handle_toggle_detection(idx, window, cx);
+                }))
+            })
             .on_hover(cx.listener(move |this, &hovered, _, cx| {
                 if hovered {
                     this.hovered_detection = Some(idx);
@@ -2995,7 +3083,11 @@ impl KakusuWorkspace {
             .when(is_hovered, gpui::Styled::border_2)
             .when(!is_hovered, gpui::Styled::border_1)
             .when(!det.enabled, gpui::Styled::border_dashed)
-            .border_color(border)
+            .border_color(if selected { pal.accent } else { border })
+            .when(
+                manual && (is_hovered || self.edit_drag.is_some_and(|d| d.index == idx)),
+                |el| el.children(Self::resize_handles(idx, width, height, pal, cx)),
+            )
             .when(is_hovered, |this| {
                 this.child(
                     div()
@@ -3072,15 +3164,25 @@ impl KakusuWorkspace {
                 .child("Exit Split");
         }
 
-        if let Some(idx) = self.hovered_detection
+        if let Some(item) = self.review.residual() {
+            return base
+                .text_color(pal.text_secondary)
+                .child(if item.skipped.is_some() {
+                    "Skipped on the source image · Check whether this area should stay visible."
+                } else {
+                    "PNG recheck · Inspect this area before adding a box. OCR can miss text."
+                });
+        }
+
+        if let Some(idx) = self.review.selected.or(self.hovered_detection)
             && let Some(det) = session.detections.get(idx)
         {
             let (border, _fill, chip_bg, chip_text) = pal.kind_colors(det.kind);
-            let action_hint = if det.kind == SecretKind::Manual {
+            let action_hint = if idx >= session.automatic_len {
                 if det.enabled {
-                    "Click to skip · Right-click to remove"
+                    "Drag to move · Drag a corner to resize · Right-click to remove"
                 } else {
-                    "Click to hide · Right-click to remove"
+                    "Click to hide · Drag to move or resize"
                 }
             } else if det.kind == SecretKind::QrCode {
                 if det.enabled {
@@ -4219,6 +4321,14 @@ impl Render for KakusuWorkspace {
             .tab_group()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if !this.settings_open
+                    && !key.modifiers.modified()
+                    && this.review_key(&key.key, window, cx)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.view_mode != ViewMode::Split
                     || this.settings_open
                     || key.modifiers.modified()
@@ -4243,6 +4353,9 @@ impl Render for KakusuWorkspace {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.edit_drag.take().is_some() || this.drag_selection.take().is_some() {
+                        cx.notify();
+                    }
                     if this.compare.held() {
                         this.compare.release(Instant::now());
                         cx.notify();
