@@ -121,7 +121,7 @@ impl OcrEngineHandle {
         })
     }
 
-    fn recognize_with_preference(
+    pub(crate) fn recognize_with_preference(
         &self,
         image: &RgbImage,
         engine_kind: OcrEngineKind,

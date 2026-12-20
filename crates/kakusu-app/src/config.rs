@@ -39,6 +39,12 @@ impl OcrEngineKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct AppConfig {
+    /// Unreadable preferences must never be overwritten by unrelated edits.
+    #[serde(skip)]
+    pub(crate) invalid_file: bool,
+    /// Live Shield preferences, independent of one-shot capture.
+    #[cfg(target_os = "macos")]
+    pub(crate) live: crate::live::Preferences,
     /// Active redaction style (`blur`, `pixelate`, `solid`, `label`).
     pub(crate) style: RedactionStyle,
     /// Detection sensitivity preset (`minimal`, `balanced`, `paranoid`).
@@ -71,6 +77,9 @@ pub(crate) struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            live: crate::live::Preferences::default(),
+            invalid_file: false,
             style: RedactionStyle::Blur,
             preset: Preset::Balanced,
             theme: ThemeMode::Dark,
@@ -102,19 +111,46 @@ impl AppConfig {
         base.map(|dir| dir.join("kakusu").join("config.toml"))
     }
 
-    /// Loads config from disk if present; falls back cleanly to [`AppConfig::default`].
     pub(crate) fn load() -> Self {
-        let Some(path) = Self::config_path() else {
-            return Self::default();
+        Self::config_path()
+            .as_deref()
+            .and_then(Self::load_from)
+            .unwrap_or_else(|| {
+                tracing::warn!("Cannot verify config.toml. Saving and Shield disabled.");
+                Self {
+                    invalid_file: true,
+                    ..Self::default()
+                }
+            })
+    }
+
+    fn load_from(path: &std::path::Path) -> Option<Self> {
+        let raw = match fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                return Some(Self::default());
+            }
+            Err(_) => return None,
         };
-        let Ok(raw) = fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        toml::from_str(&raw).unwrap_or_else(|_| {
-            // TOML diagnostics can include entire allowlist lines.
-            tracing::warn!("invalid config.toml, using defaults");
-            Self::default()
-        })
+        let parsed: Self = toml::from_str(&raw).ok()?;
+        #[cfg(target_os = "macos")]
+        {
+            let fields: toml::Table = toml::from_str(&raw).ok()?;
+            if !kakusu_live::complete(&raw) || !parsed.live.valid() {
+                return None;
+            }
+            if !fields.contains_key("live") {
+                if raw.starts_with("# Kakusu preferences") || fields.is_empty() {
+                    return None;
+                }
+                // A pre-Shield file may be a hand-written subset of screenshot
+                // settings. Keep those, but never infer consent to broadcast.
+                let mut legacy = parsed;
+                legacy.live.review_required = true;
+                return Some(legacy);
+            }
+        }
+        Some(parsed)
     }
 
     /// Reports failure without logging TOML data. Newly created Unix files are private.
@@ -130,18 +166,34 @@ impl AppConfig {
     }
 
     fn write_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.invalid_file, "Repair preferences first");
         let serialized = toml::to_string_pretty(self)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        // Only an explicit preference write stages a private replacement.
+        // A crash before rename leaves the verified file intact.
+        let staging = path.with_extension(format!("toml.{}.pending", std::process::id()));
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        options.open(path)?.write_all(serialized.as_bytes())?;
+        let mut file = options.open(&staging)?;
+        let result = (|| -> std::io::Result<()> {
+            writeln!(file, "# Kakusu preferences v1")?;
+            file.write_all(serialized.as_bytes())?;
+            writeln!(file, "\n# End Kakusu preferences")?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&staging, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&staging);
+        }
+        result?;
         Ok(())
     }
 
@@ -201,5 +253,48 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("serialize toml");
         let decoded: AppConfig = toml::from_str(&encoded).expect("deserialize toml");
         assert_eq!(cfg, decoded);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bad_or_interrupted_preferences_cannot_reset_or_replace_policy() {
+        let base = std::env::temp_dir().join(format!("kakusu-pref-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let path = base.join("config.toml");
+        let mut cfg = AppConfig::load_from(&path).unwrap();
+        std::fs::write(&path, "padding_px=12").unwrap();
+        let legacy = AppConfig::load_from(&path).unwrap();
+        assert!(legacy.live.review_required);
+        assert_eq!(legacy.padding_px, 12);
+        cfg.live.only = "org.fake.Test".to_owned();
+        cfg.live
+            .regions
+            .push(kakusu_core::BBox::new(1, 1, 900, 400));
+        cfg.write_to(&path).unwrap();
+        assert_eq!(AppConfig::load_from(&path).unwrap(), cfg);
+        let valid = std::fs::read_to_string(&path).unwrap();
+        let staging = path.with_extension(format!("toml.{}.pending", std::process::id()));
+        std::fs::write(&staging, "interrupted").unwrap();
+        assert!(AppConfig::default().write_to(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), valid);
+        std::fs::remove_file(staging).unwrap();
+        for invalid in [
+            "",
+            "[live]",
+            "[live]\nonly='org.fake.Test'",
+            "bad=[",
+            valid.split("# End").next().unwrap(),
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(AppConfig::load_from(&path).is_none());
+            let locked = AppConfig {
+                invalid_file: true,
+                ..AppConfig::default()
+            };
+            assert!(locked.write_to(&path).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(base).unwrap();
     }
 }

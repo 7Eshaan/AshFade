@@ -3223,10 +3223,12 @@ dependencies = [
  "gpui_platform",
  "image",
  "kakusu-core",
+ "kakusu-live",
  "kakusu-ocr",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "serde",
  "toml 1.2.3+spec-1.1.0",
@@ -3246,6 +3248,7 @@ dependencies = [
  "clap",
  "image",
  "kakusu-core",
+ "kakusu-live",
  "kakusu-ocr",
  "serde",
  "serde_json",
@@ -3269,6 +3272,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kakusu-live"
+version = "0.3.0"
+dependencies = [
+ "cc",
+ "image",
+ "kakusu-core",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "serde",
 ]
 
 [[package]]

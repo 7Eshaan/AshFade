@@ -141,6 +141,31 @@ kakusu-app screenshot.png   # Open and scan a file directly
 
 **Right-click a text finding** to choose **Skip once** for this image. For a single recognized value, **Always allow** saves that value in plain text in your local `config.toml` and leaves it visible in future scans. You can remove saved exceptions in Settings.
 
+### Live Shield for macOS (source builds)
+
+Use Kakusu to prepare a window for your recorder, stream or screen-watching agent. **Share only the window named Kakusu — Protected Preview.** A viewer with independent screen access can still see your desktop. Kakusu captures no audio and saves no video.
+
+1. Open **Live Shield** in the desktop header or tray. Allow Screen Recording in System Settings if prompted. Use a Metal-capable Mac with ScreenCaptureKit (macOS 12.3 or newer).
+2. Select a display directly, then choose an app or **All allowed apps**. Review **Blocklist**. Kakusu and Notification Center are excluded. Defaults also exclude several password managers, messaging apps and OBS. Check each app and helper you use. Exclusion can reveal windows behind it.
+3. Choose **Start Shield** or press `⌘⇧7`. Changing the display, application or blocklist keeps shared output black. Use **Check locally** if stopped, inspect the controls monitor, then choose **Share source**.
+4. Drag on the controls monitor to pin a region. Pins drawn in **Main display** mode apply globally. Pins on a named display are additional and follow its display ID. **Remove last** removes a pin in the current scope. Pins use relative positions on the 16∶9 output. Recheck them after moving windows or adjusting displays.
+5. In OBS, use macOS window capture and choose **Kakusu — Protected Preview**. Keep it visible and test blackout in your viewer before going live. Avoid sharing the entire app, controls or display. Check what the viewer shows if the window closes.
+6. Press `⌘⇧8` for emergency blackout. Use **Resume Shield** in controls to release the latch. `⌘⇧9` shows the preview. Stop leaves a black window available for the viewer. **Close preview** removes it.
+
+**Strict mode** holds the last protected image during analysis and publishes the exact frame scanned. It skips intermediate frames under load. Output rate and latency depend on OCR and scene complexity. A failed analysis produces black output. Previously detected areas can stay covered after movement. OCR can still miss secrets, especially small text. Use exclusions and pins for sensitive material. The upper right stays covered for notifications.
+
+**Auto-start** optionally watches an app launch, including when already running at Kakusu startup. It cannot detect recording activity. New applications require a fresh session. Editing pins preserves the capture scope. **Desktop boxes** are optional local hints that can lag or be absent from another app's capture.
+
+### Agent Shield for macOS (source builds)
+
+A computer-use client can request a protected PNG using the saved Live Shield policy. Set up the source and permissions first. Read stdout as binary.
+
+```sh
+kakusu capture --shield --stdout
+```
+
+For repeated requests and screen coordinates use `kakusu capture --shield --stdio`. See the [integration guide and Python examples](docs/agent-shield.md). The CLI runs independently of the desktop preview. Stop it separately. Agents with independent screen capture, accessibility, file or clipboard access can bypass this protection.
+
 ### CLI (`kakusu`)
 
 ```sh
@@ -216,7 +241,7 @@ capture_group = 1
 
 ## What It Detects
 
-The CLI and desktop app share detection and localization code. Use the same OCR engine and settings to compare results. The CLI defaults to `ocrs`. The CLI rejects invalid custom patterns or missing capture groups with exit code 2. The desktop app skips the broken rule and runs the remaining detectors.
+The CLI and desktop app share detection and localization code. Use the same OCR engine and settings to compare results. File redaction and check default to `ocrs`. Agent Shield uses the desktop engine preference. The CLI rejects invalid custom patterns or missing capture groups with exit code 2. The screenshot editor skips the broken rule and runs the remaining detectors. Live and Agent Shield stop if a rule fails validation.
 
 On macOS, **Auto** gives Apple Vision 800 ms to become ready and recognize an image. If Vision takes longer or fails, Kakusu scans with offline `ocrs`. Choose **Apple Vision** in Settings or `--engine vision` in the CLI to require Vision. That mode reports a scan failure after a five-second wait. The limits cover waiting for Vision. Image preparation, fallback OCR and detection take additional time.
 
@@ -327,6 +352,7 @@ Kakusu/
 │  │   ├─ redact.rs     #   irreversible Blur / Pixelate / Solid / Label + clean PNG + proptest
 │  │   └─ pipeline.rs   #   OcrBackend -> Detectors -> Allowlist -> Locator -> Redactor
 │  ├─ kakusu-ocr/       # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX, dark-mode inversion, recall suite)
+│  ├─ kakusu-live/      # ScreenCaptureKit, strict OCR, Metal output and protected agent observations
 │  ├─ kakusu-cli/       # `kakusu` binary (redact, --json, stdin/stdout pipes, `kakusu check`, .kakusu.toml)
 │  └─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
 ├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, bundle-macos

@@ -9,6 +9,8 @@
 //! - CI / pre-commit linting: `kakusu check docs/` (exits non-zero if secrets are found)
 //! - Project-local `.kakusu.toml` custom rules & allowlists
 
+#[cfg(target_os = "macos")]
+mod agent;
 use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -69,6 +71,21 @@ enum Commands {
     /// Scan images/directories for leaked secrets and exit non-zero if any are found.
     /// Ideal for pre-commit hooks and CI pipelines ("lint your screenshots for leaks").
     Check(CheckArgs),
+    /// Request protected screen observations (macOS only). Never returns raw pixels.
+    Capture(CaptureArgs),
+}
+
+#[derive(Debug, Args)]
+struct CaptureArgs {
+    /// Enforce the saved Live Shield policy and strict detection.
+    #[arg(long, required = true)]
+    shield: bool,
+    /// Write one metadata-free protected PNG to stdout.
+    #[arg(long, required_unless_present = "stdio", conflicts_with = "stdio")]
+    stdout: bool,
+    /// Read capture requests on stdin. Emit a JSON header and PNG per response.
+    #[arg(long)]
+    stdio: bool,
 }
 
 #[derive(Debug, Args)]
@@ -701,6 +718,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Some(Commands::Check(check_args)) => run_check(check_args),
+        #[cfg(target_os = "macos")]
+        Some(Commands::Capture(opts)) => agent::run(opts),
+        #[cfg(not(target_os = "macos"))]
+        Some(Commands::Capture(_)) => Err(anyhow!("Agent Shield capture requires macOS")),
         None => run_redact(&cli),
     };
 

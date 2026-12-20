@@ -126,6 +126,12 @@ jobs:
         run: cargo build --locked -p kakusu-cli -p kakusu-core -p kakusu-ocr
       - name: Build GPUI app
         run: cargo build --locked -p kakusu-app ${{ matrix.extra_args }}
+      - name: Live Shield and Agent Shield without screen permissions
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked -p kakusu-live
+          cargo test --locked -p kakusu-app --no-default-features -- live:: blackout_dominates bad_or_interrupted
+          cargo test --locked -p kakusu-cli -- protocol_requires capture_requires agent_rejects
       - name: Apple Vision recall and pixel coverage
         if: runner.os == 'macOS'
         run: |

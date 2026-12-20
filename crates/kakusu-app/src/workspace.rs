@@ -374,6 +374,11 @@ impl KakusuWorkspace {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sync_live(&mut self, prefs: crate::live::Preferences) {
+        self.config.live = prefs;
+    }
+
     fn persist_config(&self, cx: &mut Context<Self>) {
         self.config.save();
         self.sync_config(cx);
@@ -2058,6 +2063,34 @@ impl KakusuWorkspace {
             )
     }
 
+    fn live_button(row: gpui::Div, pal: &Palette) -> gpui::Div {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = pal;
+            row
+        }
+        #[cfg(target_os = "macos")]
+        {
+            row.child(
+                div()
+                    .id("live-shield")
+                    .cursor_pointer()
+                    .px_2()
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .text_color(pal.accent)
+                    .bg(pal.accent_fill)
+                    .hover(|s| s.bg(pal.bg_hover))
+                    .child("Live Shield")
+                    .on_click(|_, _, cx| crate::live::handle(crate::live::Action::Show, cx))
+                    .into_any_element(),
+            )
+        }
+    }
+
     fn render_header_controls(
         &self,
         pal: &Palette,
@@ -2098,6 +2131,7 @@ impl KakusuWorkspace {
                     .child("Capture")
                     .child(Self::render_kbd(DesktopBridge::capture_hotkey_label(), pal)),
             )
+            .map(|row| Self::live_button(row, pal))
             .child(self.render_auto_watch_switch(pal, cx))
             .child(
                 div()

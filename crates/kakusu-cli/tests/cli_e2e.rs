@@ -330,3 +330,139 @@ fn barcode_opt_in_controls_file_reports_and_check_independently_of_qr() {
         assert_eq!(report["total_detections"], u32::from(on));
     }
 }
+
+#[test]
+fn capture_requires_explicit_protection_and_exactly_one_output_mode() {
+    for args in [
+        vec!["capture"],
+        vec!["capture", "--stdout"],
+        vec!["capture", "--shield"],
+        vec!["capture", "--shield", "--stdout", "--stdio"],
+        vec!["capture", "--shield", "--stdout", "--no-qr"],
+        vec!["capture", "--shield", "--stdout", "--clipboard"],
+    ] {
+        let out = Command::new(kakusu_bin()).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(out.stdout, Vec::<u8>::new());
+    }
+}
+
+#[test]
+fn agent_rejects_invalid_input_without_screenshot_or_config_echo() {
+    let root = std::env::temp_dir().join(format!("shield-invalid-{}", std::process::id()));
+    let dir = root.join("kakusu");
+    fs::create_dir_all(&dir).unwrap();
+    for raw in [
+        "",
+        "live = 'FakeSensitiveValue'",
+        "[live]\nonly='FakeSensitiveValue'",
+    ] {
+        fs::write(dir.join("config.toml"), raw).unwrap();
+        let out = Command::new(kakusu_bin())
+            .args(["capture", "--shield", "--stdout"])
+            .env("XDG_CONFIG_HOME", &root)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(out.stdout.len(), 0);
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("FakeSensitiveValue"));
+    }
+    fs::remove_file(dir.join("config.toml")).unwrap();
+    fs::remove_dir(dir).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the synthetic source launched by smoke.sh"]
+fn shield_hardware() {
+    use std::io::{BufRead, BufReader, Read};
+    let root = std::env::temp_dir().join(format!("shield-synthetic-{}", std::process::id()));
+    let dir = root.join("kakusu");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let prefs = r#"
+regions=[]
+padding_px=8
+detect_barcodes=false
+custom_rules=[]
+ocr_engine="apple_vision"
+
+[live]
+display=0
+only="org.kakusu.SyntheticMotion"
+blocked=[]
+regions=[]
+trigger=""
+"#;
+    fs::write(&path, prefs).unwrap();
+    let client = |mode: &str| {
+        let mut cmd = Command::new(kakusu_bin());
+        cmd.args(["capture", "--shield", mode])
+            .env("XDG_CONFIG_HOME", &root);
+        cmd
+    };
+    let check = |png: &[u8]| {
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png.ends_with(b"IEND\xaeB`\x82"));
+        let img = image::load_from_memory(png).unwrap().into_rgb8();
+        assert_eq!(img.dimensions(), (1920, 1080));
+        let (x, y, _) = img
+            .enumerate_pixels()
+            .find(|(_, _, p)| p.0[0] > 245 && p.0[1] > 245 && p.0[2] > 245)
+            .expect("synthetic control visible");
+        let right = (x..1920).rev().find(|&i| img[(i, y)].0[0] > 245).unwrap();
+        let edge = (y..1080)
+            .take_while(|&j| img[(right - 4, j)].0[0] > 245)
+            .count() as u32;
+        assert!(edge > 15);
+        for j in y + edge / 2 - 3..y + edge / 2 + 3 {
+            for i in right - edge * 5..right - edge * 3 {
+                assert_eq!(img[(i, j)].0, [0; 3]);
+            }
+        }
+    };
+    let out = client("--stdout").output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    check(&out.stdout);
+    let mut proc = client("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = BufReader::new(proc.stdout.take().unwrap());
+    for _ in 0..2 {
+        proc.stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"capture\n")
+            .unwrap();
+        let mut header = String::new();
+        pipe.read_line(&mut header).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&header).unwrap();
+        assert_eq!(v["version"], 1);
+        assert!(v["content"]["width"].as_u64().unwrap() <= 1920);
+        assert!(v["display_points"][2].as_f64().unwrap() > 0.);
+        let mut png = vec![0; v["bytes"].as_u64().unwrap() as usize];
+        pipe.read_exact(&mut png).unwrap();
+        check(&png);
+    }
+    fs::write(
+        &path,
+        prefs.replace("trigger=\"\"", "trigger=\"\"\nreview_required=true"),
+    )
+    .unwrap();
+    proc.stdin.take().unwrap().write_all(b"capture\n").unwrap();
+    assert_eq!(proc.wait().unwrap().code(), Some(2));
+    assert_eq!(pipe.fill_buf().unwrap().len(), 0);
+    let denied = client("--stdout").output().unwrap();
+    assert_eq!(denied.status.code(), Some(2));
+    assert_eq!(denied.stdout.len(), 0);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+    fs::remove_dir(root).unwrap();
+}

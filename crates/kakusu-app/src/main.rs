@@ -17,6 +17,8 @@ mod history;
 mod icons;
 #[cfg(target_os = "macos")]
 mod large_alloc;
+#[cfg(target_os = "macos")]
+mod live;
 mod theme;
 mod worker;
 mod workspace;
@@ -141,6 +143,8 @@ fn main() {
             headless_scanning: false,
         });
 
+        #[cfg(target_os = "macos")]
+        live::init(cx);
         register_menus_and_keybindings(cx);
 
         // Closing the window frees GPU textures while keeping Kakusu resident in menu bar / Dock.
@@ -477,8 +481,12 @@ fn open_fresh_window(action: LaunchAction, cx: &mut App) {
 fn spawn_desktop_event_loop(cx: &App) {
     cx.spawn(async move |cx| {
         loop {
+            #[cfg(target_os = "macos")]
+            let interval = cx.update(|cx| if live::active(cx) { 16 } else { 80 });
+            #[cfg(not(target_os = "macos"))]
+            let interval = 80;
             cx.background_executor()
-                .timer(Duration::from_millis(80))
+                .timer(Duration::from_millis(interval))
                 .await;
             cx.update(|cx| {
                 let events = cx.global::<KakusuRuntime>().desktop.poll_events();
@@ -532,6 +540,8 @@ fn handle_desktop_event(event: DesktopEvent, cx: &mut App) {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        DesktopEvent::Live(action) => live::handle(action, cx),
         DesktopEvent::Quit => cx.quit(),
     }
 }
