@@ -10,18 +10,20 @@ use crate::detect::checksum::{iban_mod97_valid, luhn_valid};
 use crate::detect::{Confidence, Detector, Preset, SecretKind, TextMatch};
 
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // Allow OCR digit-lookalike `0`/`1` inside short TLDs (e.g. `.i0` for `.io`)
-    // as long as the TLD contains at least one ASCII letter (checked below).
+    // Allow OCR digit-lookalike `0`/`1` inside short TLDs (e.g. `.i0` or `.10` for `.io`)
+    // checked below against the host label to avoid IP/version false positives.
     Regex::new(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z01]{2,24})\b")
         .expect("valid email regex")
 });
 
-// OCR can replace @ with a round glyph or split punctuation into separate
+// OCR can replace @ with a round glyph, drop `_`/`=`, or split punctuation into separate
 // words. Only relax the address shape after an explicit email field label.
 // Keep offsets in the original document and never consume a neighboring row.
 static EMAIL_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?im)(?:^|[\s{,"'_.-])e[ _-]?ma[i1l][l1i](?:[_ -]address)?["']?[ \t]*[=:][ \t]*["']?([a-z0-9_%+]+(?:[ \t]*[.@＠?·–—-][ \t]*[a-z0-9_%+]+)+)"#)
-        .expect("valid email field regex")
+    Regex::new(
+        r#"(?im)(?:^|[\s{,"'_.-])((?:[a-z_][a-z0-9_.-]*)?e[ _-]?ma[i1l][l1i](?:[_ -]address)?)["']?([ \t]*[=:]+[ \t]*|[ \t]*[-–—][ \t]*|[ \t]+)["']?([a-z0-9_%+]+(?:[ \t]*[.@＠©®?·–—,-][ \t]*[a-z0-9_%+]+)+)"#,
+    )
+    .expect("valid email field regex")
 });
 
 static IPV4_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -110,8 +112,15 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
                 }) {
                     continue;
                 }
-                let tld = m.as_str().rsplit('.').next().unwrap_or("");
-                if tld.bytes().any(|b| b.is_ascii_alphabetic()) {
+                let email = m.as_str();
+                let (host_prefix, tld) = email.rsplit_once('.').unwrap_or(("", ""));
+                let host_label = host_prefix.rsplit_once('@').map_or("", |(_, h)| h);
+                let is_ocr_io = tld == "10"
+                    && host_label.len() >= 3
+                    && host_label.bytes().any(|b| b.is_ascii_alphabetic())
+                    && !(host_label.starts_with(['v', 'V'])
+                        && host_label[1..].bytes().all(|b| b.is_ascii_digit()));
+                if tld.bytes().any(|b| b.is_ascii_alphabetic()) || is_ocr_io {
                     matches.push(TextMatch {
                         span: m.start()..m.end(),
                         kind: SecretKind::Email,
@@ -123,31 +132,47 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
         }
     }
 
-    if text.contains(['=', ':']) {
-        for caps in EMAIL_FIELD_RE.captures_iter(text) {
-            let Some(value) = caps.get(1) else { continue };
-            let raw = value.as_str().trim_end_matches(['.', '-', ' ', '\t']);
-            if raw.is_empty()
-                || super::context::is_placeholder_value(raw)
-                || !(raw.contains(['@', '＠']) || raw.contains('.') && raw.len() >= 6)
-            {
-                continue;
-            }
-            let span = value.start()..(value.start() + raw.len());
-            if matches.iter().any(|m| {
-                m.kind == SecretKind::Email
-                    && (m.span.start == span.start
-                        || (m.span.start <= span.start && span.end <= m.span.end))
-            }) {
-                continue;
-            }
-            matches.push(TextMatch {
-                span,
-                kind: SecretKind::Email,
-                confidence: Confidence::Medium,
-                reason: "Address in an email field".into(),
-            });
+    for caps in EMAIL_FIELD_RE.captures_iter(text) {
+        let (Some(key), Some(sep), Some(value)) = (caps.get(1), caps.get(2), caps.get(3)) else {
+            continue;
+        };
+        let mut raw = value.as_str();
+        // Avoid consuming the next `key=` token in comma-separated lists like `email=a@b.io,next=1`.
+        if text[value.end()..].starts_with(['=', ':'])
+            && let Some(comma_idx) = raw.rfind(',')
+        {
+            raw = &raw[..comma_idx];
         }
+        raw = raw.trim_end_matches(['.', '-', ',', ' ', '\t']);
+        let has_at = raw.contains(['@', '＠', '©', '®']);
+        let has_assign_sep = sep.as_str().contains(['=', ':']);
+        let env_style_key = key.as_str().contains('_')
+            && key
+                .as_str()
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        let valid_shape = if has_assign_sep || env_style_key {
+            has_at || (raw.contains('.') && raw.len() >= 6)
+        } else {
+            has_at
+        };
+        if raw.is_empty() || super::context::is_placeholder_value(raw) || !valid_shape {
+            continue;
+        }
+        let span = value.start()..(value.start() + raw.len());
+        if matches.iter().any(|m| {
+            m.kind == SecretKind::Email
+                && (m.span.start == span.start
+                    || (m.span.start <= span.start && span.end <= m.span.end))
+        }) {
+            continue;
+        }
+        matches.push(TextMatch {
+            span,
+            kind: SecretKind::Email,
+            confidence: Confidence::Medium,
+            reason: "Address in an email field".into(),
+        });
     }
 
     for caps in PHONE_RE.captures_iter(text) {
@@ -326,22 +351,41 @@ mod tests {
             "fake.dev0widget.test",
             "fake.dev @ widget . test",
             "fake.dev＠widget–corp.test",
+            "fake.dev©widget-corp.test",
+            "fake,dev@widget-corp,test",
             "fake.dev@widget.test",
+            "fake.dev@widget-corp.10",
         ] {
             let text = format!("✓ ADMIN_EMAIL={address} PORT=8000");
             let found = PiiDetector.detect(&text, Preset::Balanced);
-            assert_eq!(found.len(), 1);
+            assert_eq!(found.len(), 1, "{text} -> {found:?}");
             assert_eq!(found[0].kind, SecretKind::Email);
             assert_eq!(&text[found[0].span.clone()], address);
             assert_eq!(PiiDetector.detect(&text, Preset::Minimal), Vec::new());
+        }
+        for line in [
+            "ADMINEMAIL=fake.dev0widget.test",
+            "ADMIN_EMAIL-fake.dev0widget.test",
+            "ADMIN_EMAIL fake.dev@widget-corp.10",
+        ] {
+            let found = PiiDetector.detect(line, Preset::Balanced);
+            assert_eq!(found.len(), 1, "{line} -> {found:?}");
+            assert_eq!(found[0].kind, SecretKind::Email);
         }
         for safe in [
             "EMAIL_ENABLED=true",
             "EMAIL=\nwidget.test",
             "FILE=report.csv",
             "EMAIL=redacted",
+            "email-template.html",
+            "email me at work.today",
+            "pkg@v1.10",
         ] {
-            assert_eq!(PiiDetector.detect(safe, Preset::Balanced), Vec::new());
+            assert_eq!(
+                PiiDetector.detect(safe, Preset::Balanced),
+                Vec::new(),
+                "{safe}"
+            );
         }
     }
 

@@ -192,6 +192,8 @@ fn perform_request(cg_image: &CGImage, img_w: u32, img_h: u32) -> Result<OcrOutp
         let _: () = msg_send![&*request, setRecognitionLevel: VN_RECOGNITION_LEVEL_ACCURATE];
         // Disable language correction so API keys, hex strings, and tokens are read literally.
         let _: () = msg_send![&*request, setUsesLanguageCorrection: Bool::NO];
+        // Process at full resolution without internal downscaling.
+        let _: () = msg_send![&*request, setMinimumTextHeight: 0.0_f32];
     }
 
     // SAFETY: `alloc` + `initWithCGImage:options:` returns a nullable +1 retained handler.

@@ -274,6 +274,38 @@ fn recall_twofa_qr_modal_and_post_redaction_clean_check() {
 }
 
 #[cfg(target_os = "macos")]
+fn ocr_shape_summary(ocr: &kakusu_core::OcrOutput) -> String {
+    let parts: Vec<String> = ocr
+        .lines
+        .iter()
+        .map(|line| {
+            let mut chars = 0usize;
+            let mut eq = false;
+            let mut at = false;
+            let mut dot = false;
+            for w in &line.words {
+                chars += w.text.chars().count();
+                eq |= w.text.contains('=');
+                at |= w.text.contains('@');
+                dot |= w.text.contains('.');
+            }
+            format!(
+                "(y={} h={} w={} words={} chars={} eq={} at={} dot={})",
+                line.bbox.y,
+                line.bbox.height,
+                line.bbox.width,
+                line.words.len(),
+                chars,
+                u8::from(eq),
+                u8::from(at),
+                u8::from(dot)
+            )
+        })
+        .collect();
+    format!("lines={} [{}]", ocr.lines.len(), parts.join(", "))
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn recall_apple_vision_all_six_fixtures() {
     use kakusu_ocr::AppleVisionBackend;
@@ -290,7 +322,13 @@ fn recall_apple_vision_all_six_fixtures() {
     let out = pipeline
         .run(&load_fixture("terminal_env_fake.png"), &config)
         .expect("vision terminal scan");
-    assert_eq!(out.detections.len(), 5, "terminal={:?}", out.detections);
+    assert_eq!(
+        out.detections.len(),
+        5,
+        "terminal={:?} ocr={}",
+        out.detections,
+        ocr_shape_summary(&out.ocr)
+    );
     assert!(out.detections.iter().any(|d| d.kind == SecretKind::Email));
 
     // 2. Light dashboard (3 secrets; 127.0.0.1 allowlisted)
