@@ -11,19 +11,19 @@ use crate::detect::{Confidence, Detector, Preset, SecretKind, TextMatch};
 
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     // Allow OCR digit-lookalike `0`/`1` inside short TLDs (e.g. `.i0` or `.10` for `.io`)
-    // checked below against the host label to avoid IP/version false positives.
-    Regex::new(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z01]{2,24})\b")
+    // and Unicode dot lookalikes (`·`, `•`, `․`, `∙`, `。`) that OCR engines emit for small periods.
+    Regex::new(r"\b([A-Za-z0-9][A-Za-z0-9._%+\u{00B7}\u{2022}\u{2024}\u{2027}\u{2219}-]*@[A-Za-z0-9.\u{00B7}\u{2022}\u{2024}\u{2027}\u{2219}-]+[.·•․∙。][A-Za-z01]{2,24})\b")
         .expect("valid email regex")
 });
 
-// OCR can replace @ with a round glyph, drop `_`/`=`, or split punctuation into separate
-// words. Only relax the address shape after an explicit email field label.
-// Keep offsets in the original document and never consume a neighboring row.
-static EMAIL_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
+// OCR can replace `.` with non-ASCII glyphs (or drop it into a space), replace `@` with a round
+// glyph, or split an email assignment across spaces. Match only the label + separator here and
+// scan same-line value tokens explicitly so arbitrary OCR punctuation never drops an email field.
+static EMAIL_FIELD_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?im)(?:^|[\s{,"'_.-])((?:[a-z_][a-z0-9_.-]*)?e[ _-]?ma[i1l][l1i](?:[_ -]address)?)["']?([ \t]*[=:]+[ \t]*|[ \t]*[-–—][ \t]*|[ \t]+)["']?([a-z0-9_%+]+(?:[ \t]*[.@＠©®?·–—,-][ \t]*[a-z0-9_%+]+)+)"#,
+        r#"(?im)(?:^|[\s{,"'_.-])((?:[a-z_][a-z0-9_.-]*)?e[ _-]?ma[i1l][l1i](?:[_ -]address)?)["']?([ \t]*[=:]+[ \t]*|[ \t]*[-–—][ \t]*|[ \t]+)"#,
     )
-    .expect("valid email field regex")
+    .expect("valid email field label regex")
 });
 
 static IPV4_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -113,7 +113,9 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
                     continue;
                 }
                 let email = m.as_str();
-                let (host_prefix, tld) = email.rsplit_once('.').unwrap_or(("", ""));
+                let (host_prefix, tld) = email
+                    .rsplit_once(['.', '·', '•', '․', '∙', '。'])
+                    .unwrap_or(("", ""));
                 let host_label = host_prefix.rsplit_once('@').map_or("", |(_, h)| h);
                 let is_ocr_io = tld == "10"
                     && host_label.len() >= 3
@@ -132,48 +134,7 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
         }
     }
 
-    for caps in EMAIL_FIELD_RE.captures_iter(text) {
-        let (Some(key), Some(sep), Some(value)) = (caps.get(1), caps.get(2), caps.get(3)) else {
-            continue;
-        };
-        let mut raw = value.as_str();
-        // Avoid consuming the next `key=` token in comma-separated lists like `email=a@b.io,next=1`.
-        if text[value.end()..].starts_with(['=', ':'])
-            && let Some(comma_idx) = raw.rfind(',')
-        {
-            raw = &raw[..comma_idx];
-        }
-        raw = raw.trim_end_matches(['.', '-', ',', ' ', '\t']);
-        let has_at = raw.contains(['@', '＠', '©', '®']);
-        let has_assign_sep = sep.as_str().contains(['=', ':']);
-        let env_style_key = key.as_str().contains('_')
-            && key
-                .as_str()
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-        let valid_shape = if has_assign_sep || env_style_key {
-            has_at || (raw.contains('.') && raw.len() >= 6)
-        } else {
-            has_at
-        };
-        if raw.is_empty() || super::context::is_placeholder_value(raw) || !valid_shape {
-            continue;
-        }
-        let span = value.start()..(value.start() + raw.len());
-        if matches.iter().any(|m| {
-            m.kind == SecretKind::Email
-                && (m.span.start == span.start
-                    || (m.span.start <= span.start && span.end <= m.span.end))
-        }) {
-            continue;
-        }
-        matches.push(TextMatch {
-            span,
-            kind: SecretKind::Email,
-            confidence: Confidence::Medium,
-            reason: "Address in an email field".into(),
-        });
-    }
+    detect_email_fields(text, matches);
 
     for caps in PHONE_RE.captures_iter(text) {
         if let Some(m) = caps.get(1) {
@@ -188,6 +149,150 @@ fn detect_emails_and_phones(text: &str, matches: &mut Vec<TextMatch>) {
                 });
             }
         }
+    }
+}
+
+fn is_email_at_char(c: char) -> bool {
+    matches!(c, '@' | '＠' | '©' | '®')
+}
+
+fn is_email_dot_char(c: char) -> bool {
+    matches!(c, '.' | '·' | '•' | '․' | '∙' | '。' | ',')
+}
+
+fn is_email_join_punct(c: char) -> bool {
+    is_email_at_char(c) || is_email_dot_char(c) || matches!(c, '-' | '–' | '—' | '?')
+}
+
+/// Scans an unquoted same-line email field value across whitespace-split OCR fragments while
+/// stopping before neighboring assignments (`PORT=8000`), comments, or trailing prose.
+fn scan_unquoted_email_value(rest: &str) -> &str {
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in rest.char_indices() {
+        if c.is_whitespace() {
+            if let Some(s) = start.take() {
+                tokens.push((s, i));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        tokens.push((s, rest.len()));
+    }
+    let Some(&(first_start, mut end)) = tokens.first() else {
+        return "";
+    };
+    if first_start > 0 {
+        return "";
+    }
+
+    let mut tld_extended = false;
+    for &(ts, te) in &tokens[1..] {
+        let tok = &rest[ts..te];
+        let cur = &rest[..end];
+        if tok.contains('=')
+            || tok.ends_with(':')
+            || tok.starts_with('#')
+            || tok.starts_with("//")
+            || matches!(tok.chars().next(), Some('"' | '\'' | '}' | ']' | ')'))
+        {
+            break;
+        }
+        let cur_has_at = cur.contains(is_email_at_char);
+        let tok_has_at = tok.contains(is_email_at_char);
+        let cur_ends_join = cur.chars().next_back().is_some_and(is_email_join_punct);
+        let tok_starts_join = tok.chars().next().is_some_and(is_email_join_punct);
+        let needs_split_tld = cur_has_at
+            && !tld_extended
+            && !cur
+                .rsplit_once(is_email_at_char)
+                .is_some_and(|(_, dom)| dom.contains(is_email_dot_char))
+            && (2..=4).contains(&tok.len())
+            && tok.bytes().all(|b| b.is_ascii_alphanumeric());
+
+        if (!cur_has_at && tok_has_at) || cur_ends_join || tok_starts_join || needs_split_tld {
+            if needs_split_tld {
+                tld_extended = true;
+            }
+            end = te;
+        } else {
+            break;
+        }
+    }
+    &rest[..end]
+}
+
+fn detect_email_fields(text: &str, matches: &mut Vec<TextMatch>) {
+    for caps in EMAIL_FIELD_LABEL_RE.captures_iter(text) {
+        let (Some(key), Some(sep)) = (caps.get(1), caps.get(2)) else {
+            continue;
+        };
+        let val_base = sep.end();
+        let line_end = text[val_base..]
+            .find(['\n', '\r'])
+            .map_or(text.len(), |i| val_base + i);
+        let rest = &text[val_base..line_end];
+        if rest.is_empty() {
+            continue;
+        }
+
+        let (start, mut raw) =
+            if let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') {
+                let inner = &rest[quote.len_utf8()..];
+                let slice = inner.find(quote).map_or(inner, |i| &inner[..i]);
+                (val_base + quote.len_utf8(), slice)
+            } else {
+                (val_base, scan_unquoted_email_value(rest))
+            };
+
+        // Avoid consuming the next `key=` token in comma-separated lists like `email=a@b.io,next=1`.
+        if let Some(comma_idx) = raw.rfind(',')
+            && raw[comma_idx + 1..].contains(['=', ':'])
+        {
+            raw = &raw[..comma_idx];
+        }
+        raw = raw.trim_end_matches(['"', '\'', ';', ')', ']', '}', '.', '-', ',', ' ', '\t']);
+
+        let has_at = raw.contains(is_email_at_char);
+        let has_dot = raw.contains(is_email_dot_char);
+        let has_assign_sep = sep.as_str().contains(['=', ':']);
+        let env_style_key = key.as_str().contains('_')
+            && key
+                .as_str()
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        let valid_shape = if has_assign_sep || env_style_key {
+            has_at || (has_dot && raw.len() >= 6)
+        } else {
+            has_at
+        };
+        if raw.is_empty()
+            || raw.contains("://")
+            || super::context::is_placeholder_value(raw)
+            || !valid_shape
+        {
+            continue;
+        }
+
+        let span = start..(start + raw.len());
+        if matches.iter().any(|m| {
+            m.kind == SecretKind::Email && m.span.start <= span.start && span.end <= m.span.end
+        }) {
+            continue;
+        }
+        // If `EMAIL_RE` only matched a suffix after an OCR-inserted space (e.g. `dev@corp.io`
+        // inside `ADMIN_EMAIL=fake dev@corp.io`), replace that partial match with the full value.
+        matches.retain(|m| {
+            !(m.kind == SecretKind::Email && span.start <= m.span.start && m.span.end <= span.end)
+        });
+        matches.push(TextMatch {
+            span,
+            kind: SecretKind::Email,
+            confidence: Confidence::Medium,
+            reason: "Address in an email field".into(),
+        });
     }
 }
 
@@ -353,6 +458,10 @@ mod tests {
             "fake.dev＠widget–corp.test",
             "fake.dev©widget-corp.test",
             "fake,dev@widget-corp,test",
+            "fake•dev@widget-corp•io",
+            "fake dev@widget-corp•io",
+            "fake•dev@widget-corp io",
+            "fake:dev@widget-corp:io",
             "fake.dev@widget.test",
             "fake.dev@widget-corp.10",
         ] {
@@ -367,6 +476,7 @@ mod tests {
             "ADMINEMAIL=fake.dev0widget.test",
             "ADMIN_EMAIL-fake.dev0widget.test",
             "ADMIN_EMAIL fake.dev@widget-corp.10",
+            "ADMIN_EMAIL= fake•dev@widget-corp•io",
         ] {
             let found = PiiDetector.detect(line, Preset::Balanced);
             assert_eq!(found.len(), 1, "{line} -> {found:?}");
