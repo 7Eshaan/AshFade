@@ -174,8 +174,19 @@ fn rgb_to_cg_image(image: &RgbImage) -> Result<CFRetained<CGImage>, OcrError> {
 fn run_vision_request(image: RgbImage) -> Result<OcrOutput, OcrError> {
     let (width, height) = image.dimensions();
     let cg_image = rgb_to_cg_image(&image)?;
+    #[cfg(feature = "embedded-models")]
+    let retry_frame = crate::short_credentials::bounded_frame(image);
+    #[cfg(not(feature = "embedded-models"))]
     drop(image);
-    autoreleasepool(|_| perform_request(&cg_image, width, height))
+    let output = autoreleasepool(|_| perform_request(&cg_image, width, height))?;
+    drop(cg_image);
+    #[cfg(feature = "embedded-models")]
+    if let Some(frame) = retry_frame {
+        let mut native = output;
+        crate::short_credentials::supplement(&frame, &mut native)?;
+        return Ok(native);
+    }
+    Ok(output)
 }
 
 fn perform_request(cg_image: &CGImage, img_w: u32, img_h: u32) -> Result<OcrOutput, OcrError> {

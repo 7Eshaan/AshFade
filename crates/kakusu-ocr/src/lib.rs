@@ -5,6 +5,8 @@
 //! native C/ONNX runtime libraries.
 
 mod retry;
+#[cfg(all(feature = "embedded-models", any(target_os = "macos", test)))]
+mod short_credentials;
 mod url;
 
 use image::RgbImage;

@@ -228,6 +228,8 @@ The CLI and desktop app share detection and localization code. Use the same OCR 
 
 On macOS, **Auto** gives Apple Vision up to 2 seconds to recognize an image and automatically falls back to offline `ocrs` if Vision is slow or unavailable. Choosing **Apple Vision** in Settings or `--engine vision` in the CLI requires Vision (5-second warm budget, with a 30-second first-run budget for Apple Neural Engine compilation).
 
+On small images (up to 512,000 pixels), a short credential can indicate that other keys were cut off. In that case Kakusu cross-checks Vision’s results with one pass of the embedded OCR engine. This can add scan time. The check runs offline within the same timeout and keeps Vision’s original findings.
+
 | Category | Examples | Presets |
 |---|---|---|
 | **Known-format API keys & tokens** | AWS (`AKIA`/`ASIA`/`ABIA`/`ACCA`), GitHub (`ghp_`/`gho_`/`ghs_`/`github_pat_`), GitLab (`glpat-`), Slack (`xox[baprs]-` & webhooks), Stripe (`sk_live_`/`rk_live_`/`sk_test_`/`whsec_`), OpenAI (`sk-`/`sk-proj-`), Anthropic (`sk-ant-`), xAI (`xai-`), Groq (`gsk_`), Resend (`re_`), Supabase (`sbp_`/`sb_secret_`), Linear (`lin_api_`), PyPI (`pypi-`), DigitalOcean (`do[por]_v1_`), Google (`AIza`/`GOCSPX-`/`ya29.`), Hugging Face (`hf_`), npm (`npm_`), SendGrid (`SG.`), Twilio (`SK`), Discord bot & webhook tokens, Azure `AccountKey`, JWTs (`eyJ…`), PEM private key blocks, Authorization and Proxy-Authorization (Bearer, Basic, Token, ApiKey), and `X-API-Key` headers (value only) | `Minimal`, `Balanced`, `Paranoid` |
@@ -286,10 +288,10 @@ The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 17 synthe
 
 | OCR engine | Regions covered | Unmatched boxes | Warm p50 | Warm p95 |
 |---|---:|---:|---:|---:|
-| Apple Vision | 53/53 | 0 | **41.7 ms** | **68.8 ms** |
-| Pure Rust `ocrs` | 53/53 | 0 | **127.3 ms** | **395.5 ms** |
+| Apple Vision | 53/53 | 0 | **31.5 ms** | **134.0 ms** |
+| Pure Rust `ocrs` | 53/53 | 0 | **125.8 ms** | **385.5 ms** |
 
-These times include OCR, detection, localization and QR scanning with the Balanced preset and 4 px padding. Each engine processed a blank image first. With 17 screenshots, p95 is the slowest image. Cold startup can take longer, especially on the first Apple Vision run.
+The table reports the median of three runs for each percentile. Timings include OCR, the short-credential cross-check when triggered, detection, localization and QR scanning with the Balanced preset and 4 px padding. Each engine processed a blank image first. With 17 screenshots, p95 is the slowest image. Cold startup can take longer, especially on the first Apple Vision run.
 
 Both engines also covered all five sensitive regions in a separate 4K terminal image and kept the database host visible. We exported the [sample](assets/demo/before.png) with both engines in all four styles. Both engines found zero remaining matches across the eight PNGs. Always inspect the preview before sharing a real screenshot.
 
