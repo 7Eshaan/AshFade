@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-app"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3239,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3256,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "aho-corasick",
  "criterion",
@@ -3273,7 +3273,7 @@ dependencies = [
 
 [[package]]
 name = "kakusu-ocr"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "image",
  "kakusu-core",
@@ -7567,7 +7567,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "hex",

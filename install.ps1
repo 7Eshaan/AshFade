@@ -2,7 +2,7 @@
 # Usage:
 #   irm https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.ps1 | iex
 # Optional environment variables:
-#   $env:KAKUSU_VERSION      Specific release tag (e.g. v0.5.1); defaults to latest
+#   $env:KAKUSU_VERSION      Specific release tag (e.g. v0.6.0); defaults to latest
 #   $env:KAKUSU_INSTALL_DIR  Install directory (default: $env:LOCALAPPDATA\Kakusu\bin)
 
 $ErrorActionPreference = "Stop"
@@ -19,7 +19,7 @@ function Resolve-Version {
     }
     $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "kakusu-installer" }
     if (-not $release.tag_name) {
-        throw "Could not resolve latest Kakusu release tag; set `$env:KAKUSU_VERSION = 'v0.5.1' and retry."
+        throw "Could not resolve latest Kakusu release tag; set `$env:KAKUSU_VERSION = 'v0.6.0' and retry."
     }
     return $release.tag_name
 }

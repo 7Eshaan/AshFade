@@ -3,7 +3,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 # Optional environment variables:
-#   KAKUSU_VERSION      Specific release tag to install (e.g. v0.5.1); defaults to latest
+#   KAKUSU_VERSION      Specific release tag to install (e.g. v0.6.0); defaults to latest
 #   KAKUSU_INSTALL_DIR  CLI install directory (default: $HOME/.local/bin)
 
 set -eu
@@ -58,7 +58,7 @@ resolve_version() {
     latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
     tag="${latest_url##*/}"
     if [ -z "$tag" ] || [ "$tag" = "latest" ] || [ "$tag" = "releases" ]; then
-        fail "could not determine latest Kakusu release tag; set KAKUSU_VERSION=v0.5.1 and retry"
+        fail "could not determine latest Kakusu release tag; set KAKUSU_VERSION=v0.6.0 and retry"
     fi
     echo "$tag"
 }

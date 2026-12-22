@@ -24,12 +24,12 @@
 
 ---
 
-## What’s new in v0.5.1
+## What’s new in v0.6.0
 
-- **Faster redaction and QR scans.** On a 1080p test image, rendering five Solid boxes took 68% less time, Label took 53% less and Blur took 24% less. Searching for QR codes in both light and dark modes took 44% less time. [See the benchmarks](#benchmarks).
-- **Better detection.** Kakusu catches more secrets in URL queries and cookies, and handles email addresses and cropped keys that OCR splits into multiple words. It also recognizes card numbers and IBANs next to expiry dates or currency codes.
-- **Clipboard and review.** Editing a screenshot cancels a pending copy of the older version. If a skipped finding shifts slightly on rescan, pressing `X` in Check PNG now hides both positions.
-- **CLI safeguards.** Batch export checks for conflicting paths before writing the first image. JSON reports omit query parameter names read from screenshots.
+- **Redesigned desktop UI with embedded Geist typography.** Bundles official **Geist** and **Geist Mono** fonts statically (100% offline, zero downloads) paired with a monochrome obsidian/paper shell and sharp Geist semantic accents across detection categories, switches, and settings.
+- **New Veiled Prism logo.** Original letter-free icon across the app header, animated Retina menu bar (scanning laser sweep + completion checkmark), macOS Dock, and `.icns` bundle.
+- **Curved spring Before/After split slider.** Velocity-driven quadratic Bézier divider (`B`) with grab-point offset, parting chevrons, intro hint sweep, and keyboard precision (`←`/`→` or `↑`/`↓` by 1%, `⇧` + Arrow / `PgUp`/`PgDn` by 10%, `Home`/`End`).
+- **Streamlined workspace craft.** Calm optical darkroom stage behind loaded screenshots (with ruler hairlines and corner crop marks), Geist architectural grid on launch, typographic `-TYPE` category filters, and a compact monochrome `Copy clean image` button that morphs into a vector-drawn `✓ Copied` capsule.
 
 ---
 
@@ -69,7 +69,7 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
 
 - On macOS, installs the `kakusu` CLI to `~/.local/bin` and **`Kakusu.app`** (with custom icon) into `/Applications/Kakusu.app`.
 - On Linux, installs `kakusu` and `kakusu-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.5.1` to pin a specific tag.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.6.0` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
@@ -122,8 +122,8 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `Enter` / `Shift+Enter` | Irreversibly redact & copy clean, metadata-free PNG to clipboard (`Shift+Enter` copies & hides Kakusu immediately) |
 | `1` / `2` / `3` / `4` | Switch redaction style (`Blur` / `Pixelate` / `Solid` / `Label`) |
 | `Space` | Toggle Before (original) / After (redacted) |
-| `B` | Toggle Split. Click to glide, drag to compare, or flick to either edge. |
-| `←` / `→` in Split | Move the divider by 10 percentage points. Copy and Save always use the redacted image. |
+| `B` | Toggle Split. Click to glide or drag the spring-curved divider to compare Before and After. |
+| `←` / `→` / `↑` / `↓` in Split | Move the divider by 1% (`⇧` + Arrow or `PgUp`/`PgDn` by 10%, `Home`/`End` to 0%/100%). Copy and Save always use the redacted image. |
 | `H` | Show / hide detection overlay outlines for a pure clean preview |
 | `Click box` | Toggle a detection, hover for the reason, or right-click a text finding for exception options |
 | `J` / `K` | Zoom to the next / previous finding, starting with lower confidence findings on `J` |
@@ -144,7 +144,7 @@ kakusu-app screenshot.png   # Open and scan a file directly
 
 **Check PNG** (`V`) scans the rendered export in memory with your current settings. Use `J` and `K` to inspect possible matches and skipped regions. Press `X` to hide a region. After you resolve the last item, Kakusu prompts you to press `V` to check again. This optional check never copies or saves the image. OCR can miss the same text twice, so inspect the full preview before sharing.
 
-**Auto-Watch** is opt-in from the header or tray. It ignores the clipboard contents present when you enable it. When a new clipboard image contains findings, Kakusu tries to replace it with a redacted image. The jade checkmark signals a completed copy.
+**Auto-Watch** is opt-in from the header or tray. It ignores the clipboard contents present when you enable it. When a new clipboard image contains findings, Kakusu tries to replace it with a redacted image. The green checkmark signals a completed copy.
 
 **Auto-Copy on paste** applies only to pasted images. Both automatic modes recheck the clipboard and active settings before writing. Another app can still change the clipboard between the final check and the write. If you edit the image while a copy is being prepared, press `Enter` again to copy the latest version.
 
@@ -194,7 +194,7 @@ Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-c
 ```yaml
 repos:
   - repo: https://github.com/7Eshaan/Kakusu
-    rev: v0.5.1
+    rev: v0.6.0
     hooks:
       - id: kakusu-check
 ```
@@ -315,7 +315,7 @@ Small differences can vary between runs. These measurements isolate individual o
 
 ### Binary size and idle behavior
 
-The release CLI measured **18.3 MiB** and the desktop app **24.4 MiB**, each with both OCR models embedded. With Auto-Watch off and no screenshot loaded, the macOS app sampled at 0.0% idle CPU with no open TCP or UDP sockets.
+The v0.5.1 release CLI measured **18.3 MiB** and the desktop app **24.4 MiB** (v0.6.0 adds ~0.9 MiB of embedded Geist fonts to the app), each with both OCR models embedded. With Auto-Watch off and no screenshot loaded, the macOS app sampled at 0.0% idle CPU with no open TCP or UDP sockets.
 
 <details>
 <summary>Reproduce the benchmarks</summary>
@@ -344,7 +344,7 @@ Kakusu/
 │  │   └─ pipeline.rs   #   OcrBackend -> Detectors -> Allowlist -> Locator -> Redactor
 │  ├─ kakusu-ocr/       # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX) + macOS AppleVisionBackend (direct CGImage)
 │  ├─ kakusu-cli/       # `kakusu` binary (redact, batch, --clipboard, --json, pipes, `kakusu check`, .kakusu.toml)
-│  └─ kakusu-app/       # GPUI 0.3 desktop app (paste, split slider, manual drag, undo/redo, tray, hotkey, capture)
+│  └─ kakusu-app/       # GPUI 0.3 desktop app (Geist UI & fonts, curved split slider, manual drag, review, tray, hotkey, capture)
 ├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, bundle-macos
 ├─ install.sh           # One-line macOS/Linux installer with SHA-256 verification
 ├─ install.ps1          # One-line Windows PowerShell installer with SHA-256 verification
