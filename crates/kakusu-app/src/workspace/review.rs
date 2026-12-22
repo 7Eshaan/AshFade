@@ -1,10 +1,11 @@
 //! Guided review of source findings and optional, independent PNG findings.
 #[cfg(test)]
 use gpui::point;
-use gpui::{AnyElement, px};
+use gpui::{AnimationExt, AnyElement, SpringAnimation, px, rgb};
 
 use super::*;
 use crate::icons::{icon, paths as icon_paths};
+use crate::motion::SPRING_POP;
 
 #[derive(Default)]
 pub(super) struct Review {
@@ -333,8 +334,9 @@ impl KakusuWorkspace {
                 .h(px(b.height as f32 * scale))
                 .rounded(px(4.0))
                 .border_2()
-                .border_color(pal.accent)
-                .bg(pal.accent_fill)
+                .border_color(pal.blue)
+                .bg(gpui::hsla(pal.blue.h, pal.blue.s, pal.blue.l, 0.2))
+                .shadow(Palette::detection_box_shadows(true))
                 .into_any_element(),
         )
     }
@@ -379,6 +381,60 @@ impl KakusuWorkspace {
             }
         }
     }
+    fn render_review_button(
+        key: &'static str,
+        label: &'static str,
+        hint: &'static str,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let is_primary = key == "v";
+        div()
+            .id(key)
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(26.))
+            .px_2p5()
+            .rounded(px(6.))
+            .bg(if is_primary {
+                pal.blue_bg
+            } else {
+                pal.bg_surface
+            })
+            .border_1()
+            .border_color(if is_primary {
+                pal.blue_border
+            } else {
+                pal.border_default
+            })
+            .text_color(if is_primary {
+                pal.blue_text
+            } else {
+                pal.text_primary
+            })
+            .font_weight(if is_primary {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .hover(move |el| {
+                if is_primary {
+                    el.bg(pal.blue_bg).border_color(pal.blue)
+                } else {
+                    el.bg(pal.bg_hover).border_color(pal.border_strong)
+                }
+            })
+            .child(label)
+            .child(Self::render_kbd(hint, pal))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.review_key(key, window, cx);
+            }))
+    }
+
     pub(super) fn render_review(
         &self,
         s: &LoadedImage,
@@ -393,41 +449,6 @@ impl KakusuWorkspace {
         {
             return div().into_any_element();
         }
-        let button = |key: &'static str, label: &'static str, hint: &'static str| {
-            div()
-                .id(key)
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .h(px(26.))
-                .px_2()
-                .rounded(px(5.))
-                .bg(if key == "v" {
-                    pal.accent_fill
-                } else {
-                    pal.bg_surface
-                })
-                .border_1()
-                .border_color(if key == "v" {
-                    pal.accent_border
-                } else {
-                    pal.border_subtle
-                })
-                .text_color(if key == "v" {
-                    pal.accent
-                } else {
-                    pal.text_primary
-                })
-                .hover(|el| el.bg(pal.bg_hover).border_color(pal.border_strong))
-                .child(label)
-                .child(Self::render_kbd(hint, pal))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.review_key(key, window, cx);
-                }))
-        };
         let residual = self.review.residual();
         let selected = self.review.selected.and_then(|i| s.detections.get(i));
         let title = self.review_title(s, selected);
@@ -447,21 +468,40 @@ impl KakusuWorkspace {
             .text_size(px(11.5))
             .text_color(pal.text_secondary)
             .whitespace_nowrap()
-            .child(icon(icon_paths::CAPTURE, 14., pal.accent))
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(icon(icon_paths::CAPTURE, 13.5, pal.blue))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.text_primary)
+                    .child(title),
+            )
             .when(nav, |el| {
-                el.child(button("k", "Previous", "K"))
-                    .child(button("j", "Next", "J"))
+                el.child(Self::render_review_button("k", "Previous", "K", pal, cx))
+                    .child(Self::render_review_button("j", "Next", "J", pal, cx))
             })
             .when_some(selected, |el, d| {
-                el.child(button("x", if d.enabled { "Skip" } else { "Hide" }, "X"))
+                el.child(Self::render_review_button(
+                    "x",
+                    if d.enabled { "Skip" } else { "Hide" },
+                    "X",
+                    pal,
+                    cx,
+                ))
             })
             .when(
                 self.review.selected.and_then(|i| s.identifier(i)).is_some(),
-                |el| el.child(button("a", "Hide all matches", "A")),
+                |el| {
+                    el.child(Self::render_review_button(
+                        "a",
+                        "Hide all matches",
+                        "A",
+                        pal,
+                        cx,
+                    ))
+                },
             )
             .when_some(residual, |el, item| {
-                el.child(button(
+                el.child(Self::render_review_button(
                     "x",
                     if item.skipped.is_some() {
                         "Hide"
@@ -469,15 +509,22 @@ impl KakusuWorkspace {
                         "Add box"
                     },
                     "X",
+                    pal,
+                    cx,
                 ))
             })
             .child(div().flex_1())
             .when(self.review.active(), |el| {
-                el.child(button("done", "Done", "Esc"))
+                el.child(Self::render_review_button("done", "Done", "Esc", pal, cx))
             })
             .when(!matches!(self.review.check, Check::Running), |el| {
-                el.child(button("v", "Check PNG", "V"))
+                el.child(Self::render_review_button("v", "Check PNG", "V", pal, cx))
             })
+            .with_spring(
+                "review-bar-enter",
+                SpringAnimation::new(SPRING_POP).to(1.0_f32).from(0.0_f32),
+                |el, t| el.opacity(t.clamp(0.0, 1.0)),
+            )
             .into_any_element()
     }
 }
@@ -640,13 +687,14 @@ impl KakusuWorkspace {
                 div()
                     .id(("resize", index * 4 + n))
                     .absolute()
-                    .left(px(if r { width - 5. } else { -5. }))
-                    .top(px(if b { height - 5. } else { -5. }))
-                    .size(px(10.))
-                    .rounded(px(3.))
+                    .left(px(if r { width - 4.5 } else { -4.5 }))
+                    .top(px(if b { height - 4.5 } else { -4.5 }))
+                    .size(px(9.))
+                    .rounded(px(2.5))
                     .border_1()
-                    .border_color(pal.accent)
-                    .bg(pal.bg_elevated)
+                    .border_color(pal.blue)
+                    .bg(rgb(0x00ff_ffff))
+                    .shadow(pal.thumb_shadows())
                     .cursor(if r == b {
                         gpui::CursorStyle::ResizeUpLeftDownRight
                     } else {

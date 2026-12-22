@@ -1,9 +1,10 @@
-//! Empty Atelier Light Table state and live `.env` redaction specimen.
+//! Empty Atelier state and monochrome `.env` redaction specimen.
 
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, MouseButton, Window, div, ease_out_quint, prelude::*, px,
+    Animation, AnimationExt, Context, MouseButton, Window, div, ease_out_quint, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 use kakusu_core::SecretKind;
 
@@ -14,38 +15,72 @@ use crate::theme::Palette;
 
 impl KakusuWorkspace {
     fn render_specimen_pill(
+        id: &'static str,
         pal: &Palette,
         kind: SecretKind,
         label: &'static str,
         bar_width: f32,
+        sheen_delay_offset: f32,
     ) -> impl IntoElement {
-        let (border, fill_color, badge_bg, badge_text) = pal.kind_colors(kind);
+        let (stroke, fill_tint, _chip_bg, chip_border, chip_text) = pal.kind_colors(kind);
+        let sheen_edge = gpui::hsla(stroke.h, stroke.s, stroke.l, 0.0);
+        let sheen_core = gpui::hsla(
+            stroke.h,
+            stroke.s,
+            stroke.l,
+            if pal.is_dark() { 0.24 } else { 0.16 },
+        );
+
         div()
+            .relative()
+            .overflow_hidden()
             .px_2()
             .py_0p5()
-            .rounded(px(3.0))
-            .bg(fill_color)
+            .rounded(px(4.5))
+            .bg(fill_tint)
             .border_1()
-            .border_color(border)
+            .border_color(chip_border)
             .flex()
             .items_center()
-            .gap_1p5()
+            .gap_2()
             .child(
                 div()
-                    .px_1()
-                    .rounded(px(2.0))
-                    .bg(badge_bg)
                     .text_size(px(9.5))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(badge_text)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(chip_text)
                     .child(label),
             )
             .child(
                 div()
+                    .relative()
+                    .overflow_hidden()
                     .w(px(bar_width))
-                    .h(px(10.0))
-                    .rounded(px(2.0))
-                    .bg(pal.border_strong),
+                    .h(px(9.0))
+                    .rounded(px(2.5))
+                    .bg(pal.border_default)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(44.0))
+                            .bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(sheen_edge, 0.0),
+                                linear_color_stop(sheen_core, 0.5),
+                            ))
+                            .with_animation(
+                                id,
+                                Animation::new(Duration::from_millis(820))
+                                    .with_easing(ease_out_quint()),
+                                move |el, t| {
+                                    let shifted = ((t - sheen_delay_offset)
+                                        / (1.0 - sheen_delay_offset))
+                                        .clamp(0.0, 1.0);
+                                    el.left(px(-44.0 + shifted * (bar_width + 52.0)))
+                                },
+                            ),
+                    ),
             )
     }
 
@@ -54,6 +89,7 @@ impl KakusuWorkspace {
             .flex()
             .items_center()
             .justify_between()
+            .pb_1()
             .text_size(px(11.0))
             .text_color(pal.text_muted)
             .child(
@@ -65,44 +101,45 @@ impl KakusuWorkspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_1p5()
                             .children((0..3).map(|_| {
                                 div()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
+                                    .w(px(6.5))
+                                    .h(px(6.5))
                                     .rounded_full()
-                                    .bg(pal.border_strong)
+                                    .bg(pal.border_default)
                             })),
                     )
                     .child(
                         div()
                             .font_family(Self::monospace_font())
+                            .text_color(pal.text_secondary)
                             .child(".env.production"),
                     ),
             )
             .child("Border-synthesized · 0 interior pixels sampled")
     }
 
-    /// Miniature authentic `.env` redaction specimen rendered inside the empty state
+    /// Miniature monochrome `.env` redaction specimen rendered inside the empty state
     /// so visitors immediately see Kakusu's craft on the first frame.
     fn render_live_specimen(pal: &Palette) -> impl IntoElement {
         div()
             .w_full()
-            .px_6()
-            .py_4()
+            .px_7()
+            .py(px(18.0))
             .bg(pal.bg_track)
             .border_t_1()
             .border_color(pal.border_subtle)
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_2p5()
             .child(Self::render_specimen_header(pal))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .font_family(Self::monospace_font())
                     .child(
                         div()
@@ -110,10 +147,12 @@ impl KakusuWorkspace {
                             .child("AWS_ACCESS_KEY_ID="),
                     )
                     .child(Self::render_specimen_pill(
+                        "spec-sheen-1",
                         pal,
                         SecretKind::ApiKey,
                         "API KEY",
-                        126.0,
+                        124.0,
+                        0.10,
                     )),
             )
             .child(
@@ -121,7 +160,7 @@ impl KakusuWorkspace {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .font_family(Self::monospace_font())
                     .child(
                         div()
@@ -129,10 +168,12 @@ impl KakusuWorkspace {
                             .child("DATABASE_URL=postgres://"),
                     )
                     .child(Self::render_specimen_pill(
+                        "spec-sheen-2",
                         pal,
                         SecretKind::EnvSecret,
                         "SECRET",
-                        74.0,
+                        72.0,
+                        0.26,
                     ))
                     .child(
                         div()
@@ -145,7 +186,7 @@ impl KakusuWorkspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .font_family(Self::monospace_font())
                     .child(
                         div()
@@ -156,15 +197,9 @@ impl KakusuWorkspace {
                     )
                     .child(
                         div()
-                            .px_1p5()
-                            .py_px()
-                            .rounded(px(3.0))
-                            .bg(pal.jade_bg)
-                            .border_1()
-                            .border_color(pal.jade_border)
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(pal.jade_text)
+                            .text_color(pal.green_text)
                             .child("Allowlisted"),
                     ),
             )
@@ -192,13 +227,13 @@ impl KakusuWorkspace {
             .items_center()
             .gap_1p5()
             .px_3()
-            .h(px(38.0))
+            .h(px(36.0))
             .rounded(px(7.0))
-            .bg(pal.bg_elevated)
+            .bg(pal.bg_surface)
             .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
             .active(|s| s.bg(pal.bg_active))
             .border_1()
-            .border_color(pal.border_subtle)
+            .border_color(pal.border_default)
             .shadow(pal.control_shadows())
             .text_size(px(12.5))
             .font_weight(gpui::FontWeight::MEDIUM)
@@ -213,7 +248,7 @@ impl KakusuWorkspace {
         div()
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap_2()
             .pt_1()
             .child(
                 div()
@@ -229,18 +264,18 @@ impl KakusuWorkspace {
                     .items_center()
                     .gap_2()
                     .px_4()
-                    .h(px(38.0))
+                    .h(px(36.0))
                     .rounded(px(7.0))
-                    .bg(pal.accent)
-                    .hover(|s| s.bg(pal.accent_hover))
-                    .active(|s| s.bg(pal.accent_active))
+                    .bg(pal.cta_bg)
+                    .hover(|s| s.bg(pal.cta_hover))
+                    .active(|s| s.bg(pal.cta_active))
                     .shadow(pal.primary_shadows())
-                    .text_size(px(13.0))
+                    .text_size(px(12.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.accent_text)
-                    .child(icon(icon_paths::CLIPBOARD, 14.0, pal.accent_text))
+                    .text_color(pal.cta_text)
+                    .child(icon(icon_paths::CLIPBOARD, 14.0, pal.cta_text))
                     .child("Paste screenshot")
-                    .child(Self::render_kbd_on_accent(format!("{shortcut}V"))),
+                    .child(Self::render_kbd_on_cta(format!("{shortcut}V"), pal)),
             )
             .child(Self::render_secondary_empty_btn(
                 "open-file-empty-btn",
@@ -275,18 +310,18 @@ impl KakusuWorkspace {
                     .items_center()
                     .gap_1p5()
                     .px_3()
-                    .h(px(38.0))
+                    .h(px(36.0))
                     .rounded(px(7.0))
-                    .bg(pal.accent_fill)
-                    .hover(|s| s.border_color(pal.accent))
+                    .bg(pal.soft_fill)
+                    .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
                     .active(|s| s.bg(pal.bg_active))
                     .border_1()
-                    .border_color(pal.accent_border)
+                    .border_color(pal.border_default)
                     .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.accent)
-                    .child(icon(icon_paths::PLAY, 11.5, pal.accent))
-                    .child("Try sample"),
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(pal.text_primary)
+                    .child("Try sample")
+                    .child(icon(icon_paths::ARROW_RIGHT, 13.0, pal.text_secondary)),
             )
     }
 
@@ -299,15 +334,15 @@ impl KakusuWorkspace {
             .items_center()
             .justify_center()
             .p_8()
-            .child(Self::render_dot_grid_backdrop(pal, None))
+            .child(Self::render_atelier_backdrop(pal))
             .child(
                 div()
                     .relative()
-                    .w(px(660.0))
-                    .rounded(px(8.0))
+                    .w(px(648.0))
+                    .rounded(px(12.0))
                     .bg(pal.bg_surface)
                     .border_1()
-                    .border_color(pal.border_subtle)
+                    .border_color(pal.border_default)
                     .shadow(pal.stage_shadows())
                     .overflow_hidden()
                     .flex()
@@ -319,31 +354,12 @@ impl KakusuWorkspace {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.handle_paste(window, cx);
                             }))
-                            .px_8()
-                            .pt_8()
-                            .pb_7()
+                            .px_7()
+                            .pt_7()
+                            .pb_6()
                             .flex()
                             .flex_col()
                             .gap_5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(pal.text_muted)
-                                            .child("Offline OCR · QR codes · Zero network crates"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("Drop PNG / JPEG / WebP anywhere"),
-                                    ),
-                            )
                             .child(
                                 div()
                                     .flex()
@@ -353,14 +369,14 @@ impl KakusuWorkspace {
                                         div()
                                             .text_size(px(26.0))
                                             .line_height(px(32.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child("Paste a screenshot. Hide every secret."),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(14.0))
-                                            .line_height(px(21.0))
+                                            .text_size(px(13.5))
+                                            .line_height(px(20.5))
                                             .text_color(pal.text_secondary)
                                             .child(
                                                 "Detects API keys, .env values, tokens, emails, IPs, cards, and QR codes locally — then destroys their pixels before copying back to your clipboard.",
@@ -372,8 +388,8 @@ impl KakusuWorkspace {
                     .child(Self::render_live_specimen(pal))
                     .with_animation(
                         "empty-hero-entrance",
-                        Animation::new(Duration::from_millis(520)).with_easing(ease_out_quint()),
-                        |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 14.0)),
+                        Animation::new(Duration::from_millis(460)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta).mt(px((1.0 - delta) * 12.0)),
                     ),
             )
     }

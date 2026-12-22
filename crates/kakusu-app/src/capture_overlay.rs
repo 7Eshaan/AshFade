@@ -1,19 +1,22 @@
 //! Interactive macOS `⌘⇧4`-style crosshair region-selection screen capture overlay.
 //!
 //! Renders the frozen desktop screenshot inside a borderless full-display `WindowKind::PopUp`
-//! window with a Sumi obsidian veil, Hanko Vermilion crosshair guides, live `W × H px`
+//! window with a pure obsidian veil, double-contrast monochrome crosshair guides, live `W × H px`
 //! resolution readout, `Enter` for full-screen capture, and `Esc` / right-click to cancel.
 //! Zero temp files — everything stays strictly in RAM.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, RenderImage, Window, div, img, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, AnyElement, BoxShadow, Context, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Window,
+    div, ease_out_quint, img, point, prelude::*, px, rgb, rgba,
 };
 use image::RgbImage;
 use kakusu_core::BBox;
 
+use crate::icons::{icon, paths as icon_paths};
 use crate::theme::Palette;
 use crate::worker::rgb_to_render_image;
 use crate::workspace::LaunchAction;
@@ -187,13 +190,13 @@ impl CaptureOverlayView {
             .justify_center()
             .h(px(18.0))
             .px(px(5.0))
-            .rounded(px(3.5))
-            .bg(rgb(0x001e_1e1a))
+            .rounded(px(4.0))
+            .bg(rgb(0x001c_1c1c))
             .border_1()
-            .border_color(rgb(0x003a_3a33))
+            .border_color(rgb(0x0033_3333))
             .text_size(px(10.0))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(0x00cf_cbc0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(0x00c8_c8c8))
             .child(label)
     }
 
@@ -217,47 +220,39 @@ impl CaptureOverlayView {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(9.0))
-                    .bg(rgba(0x1616_14ee))
+                    .pl_3p5()
+                    .pr_2()
+                    .py_1p5()
+                    .rounded(px(10.0))
+                    .bg(rgba(0x0c0c_0cf0))
                     .border_1()
-                    .border_color(rgb(0x003c_3c35))
+                    .border_color(rgba(0xffff_ff22))
                     .shadow(pal.stage_shadows())
                     .text_size(px(12.0))
-                    .text_color(rgb(0x00f3_f1ec))
+                    .text_color(rgb(0x00f5_f5f5))
+                    .child(icon(icon_paths::CAPTURE, 14.0, rgb(0x0000_91ff).into()))
                     .child(
                         div()
-                            .w(px(7.0))
-                            .h(px(7.0))
-                            .rounded_full()
-                            .bg(rgb(0x00e5_482b)),
-                    )
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .child("Drag to capture region"),
                     )
-                    .child(
-                        div()
-                            .text_color(rgb(0x0072_6e65))
-                            .child(format!("· {w}×{h} ·")),
-                    )
+                    .child(div().text_color(rgb(0x006e_6e6e)).child(format!("{w}×{h}")))
+                    .child(div().w(px(1.0)).h(px(14.0)).bg(rgb(0x0029_2929)))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_color(rgb(0x00a8_a499))
+                            .text_color(rgb(0x009e_9e9e))
                             .child(Self::render_hud_kbd("⏎"))
-                            .child("Full screen"),
+                            .child("Full"),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_color(rgb(0x00a8_a499))
+                            .text_color(rgb(0x009e_9e9e))
                             .child(Self::render_hud_kbd("Esc"))
                             .child("Cancel"),
                     )
@@ -270,14 +265,22 @@ impl CaptureOverlayView {
                             }))
                             .ml_1()
                             .px_2p5()
-                            .py_1()
-                            .rounded(px(5.0))
-                            .bg(rgb(0x00e5_482b))
-                            .hover(|s| s.bg(rgb(0x00f0_573a)))
+                            .h(px(26.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.0))
+                            .bg(rgb(0x00f5_f5f5))
+                            .hover(|s| s.bg(rgb(0x00ff_ffff)))
+                            .active(|s| s.bg(rgb(0x00dc_dcdc)))
                             .text_size(px(11.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x00fa_f9f5))
+                            .text_color(rgb(0x000a_0a0a))
                             .child("Full screen"),
+                    )
+                    .with_animation(
+                        "capture-hud-enter",
+                        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                        |el, t| el.opacity(t).mt(px((1.0 - t) * -8.0)),
                     ),
             )
     }
@@ -287,12 +290,19 @@ impl CaptureOverlayView {
             div()
                 .absolute()
                 .inset_0()
-                .bg(rgba(0x0c0c_0a42))
+                .bg(rgba(0x0808_0848))
                 .into_any_element(),
         ];
         if let Some(pos) = self.cursor {
             let cross_x = f32::from(pos.x).clamp(0.0, vw);
             let cross_y = f32::from(pos.y).clamp(0.0, vh);
+            let guide_shadow = vec![BoxShadow {
+                color: rgba(0x0000_0055).into(),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }];
             layers.push(
                 div()
                     .absolute()
@@ -300,7 +310,8 @@ impl CaptureOverlayView {
                     .top_0()
                     .w(px(1.0))
                     .h(px(vh))
-                    .bg(rgba(0xe548_2b99))
+                    .bg(rgba(0x0091_ff99))
+                    .shadow(guide_shadow.clone())
                     .into_any_element(),
             );
             layers.push(
@@ -310,7 +321,8 @@ impl CaptureOverlayView {
                     .top(px(cross_y))
                     .w(px(vw))
                     .h(px(1.0))
-                    .bg(rgba(0xe548_2b99))
+                    .bg(rgba(0x0091_ff99))
+                    .shadow(guide_shadow)
                     .into_any_element(),
             );
         }
@@ -318,12 +330,12 @@ impl CaptureOverlayView {
     }
 
     fn render_corner_brackets() -> Vec<AnyElement> {
-        let ivory = rgb(0x00fa_f9f5);
+        let white = rgb(0x00ff_ffff);
         let corners = [(true, true), (true, false), (false, true), (false, false)];
         let mut marks = Vec::with_capacity(8);
         for (is_top, is_left) in corners {
-            let mut h_bar = div().absolute().w(px(13.0)).h(px(2.5)).bg(ivory);
-            let mut v_bar = div().absolute().w(px(2.5)).h(px(13.0)).bg(ivory);
+            let mut h_bar = div().absolute().w(px(14.0)).h(px(2.5)).bg(white);
+            let mut v_bar = div().absolute().w(px(2.5)).h(px(14.0)).bg(white);
             h_bar = if is_top {
                 h_bar.top(px(-2.0))
             } else {
@@ -362,18 +374,18 @@ impl CaptureOverlayView {
         let sel_w = (right - left).max(1.0);
         let sel_h = (bottom - top).max(1.0);
 
-        let veil = rgba(0x0c0c_0a92);
+        let veil = rgba(0x0606_0696);
 
         // Compute real output pixel dimensions for the live readout badge.
         let (img_w, img_h) = self.captured.dimensions();
         let px_w = ((sel_w / vw.max(1.0)) * img_w as f32).round() as u32;
         let px_h = ((sel_h / vh.max(1.0)) * img_h as f32).round() as u32;
-        let badge_top = if bottom + 30.0 < vh {
-            bottom + 8.0
+        let badge_top = if bottom + 32.0 < vh {
+            bottom + 10.0
         } else {
-            (top - 28.0).max(8.0)
+            (top - 30.0).max(10.0)
         };
-        let badge_left = left.min((vw - 118.0).max(8.0));
+        let badge_left = left.min((vw - 124.0).max(8.0));
 
         vec![
             // Top veil
@@ -412,7 +424,7 @@ impl CaptureOverlayView {
                 .h(px(sel_h))
                 .bg(veil)
                 .into_any_element(),
-            // Crisp vermilion selection frame with L-shaped ivory viewfinder corner brackets
+            // Crisp Geist Blue selection frame with pure-white viewfinder corner brackets
             div()
                 .absolute()
                 .left(px(left))
@@ -420,12 +432,13 @@ impl CaptureOverlayView {
                 .w(px(sel_w))
                 .h(px(sel_h))
                 .border_2()
-                .border_color(rgb(0x00e5_482b))
+                .border_color(rgb(0x0000_91ff))
+                .shadow(Palette::detection_box_shadows(true))
                 .when(sel_w >= 28.0 && sel_h >= 28.0, |this| {
                     this.children(Self::render_corner_brackets())
                 })
                 .into_any_element(),
-            // Live pixel dimension readout badge
+            // Live monochrome pixel dimension readout badge
             div()
                 .absolute()
                 .left(px(badge_left))
@@ -434,14 +447,14 @@ impl CaptureOverlayView {
                 .items_center()
                 .gap_1p5()
                 .px_2p5()
-                .py_1()
-                .rounded(px(5.0))
-                .bg(rgba(0x1616_14f2))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgba(0x0c0c_0cf2))
                 .border_1()
-                .border_color(rgb(0x00e5_482b))
+                .border_color(rgb(0x0000_91ff))
                 .text_size(px(11.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x00f3_f1ec))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgb(0x00f5_f5f5))
                 .whitespace_nowrap()
                 .child(format!("{px_w} × {px_h} px"))
                 .when((img_w as f32 / vw.max(1.0)) > 1.05, |this| {
@@ -449,8 +462,8 @@ impl CaptureOverlayView {
                         div()
                             .text_size(px(10.0))
                             .font_weight(gpui::FontWeight::NORMAL)
-                            .text_color(rgb(0x00a8_a499))
-                            .child("· HiDPI"),
+                            .text_color(rgb(0x008f_8f8f))
+                            .child("HiDPI"),
                     )
                 })
                 .into_any_element(),
@@ -471,7 +484,8 @@ impl Render for CaptureOverlayView {
             .cursor_crosshair()
             .relative()
             .size_full()
-            .bg(rgb(0x0011_1110))
+            .font_family(crate::fonts::SANS)
+            .bg(rgb(0x000a_0a0a))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key_down(event, window, cx);
             }))

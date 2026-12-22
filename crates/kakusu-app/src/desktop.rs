@@ -276,143 +276,134 @@ fn blend_pixel(rgba: &mut [u8], size: usize, x: usize, y: usize, color: [u8; 3],
     rgba[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
-/// Evaluates the signed distance fields for the unified Kakusu "Viewfinder Seal" mark
+/// Evaluates the signed distance fields for the original Kakusu "Veiled Prism" mark
 /// mapped into a square tile centered at `(center, center)` with visual scale `unit`
-/// (where `unit = tile_width / 24.0`, matching `icons::paths::LOGO_FRAME` & `LOGO_SEAL`).
+/// (`tile_width / 24.0`, matching `icons::paths::LOGO_FACET` & `LOGO_LOUVERS`).
 ///
-/// Returns `(frame_sdf, seal_sdf)`:
-/// - `frame_sdf`: four crisp symmetric viewfinder corner brackets (`┌ ┐ └ ┘`)
-/// - `seal_sdf`: centered Hanko Vermilion rounded redaction bar
-fn sd_viewfinder_seal(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
-    // Fold into the first quadrant by symmetry around (0, 0) for exact 4-corner brackets.
-    let qx = (fx - center).abs() / unit;
-    let qy = (fy - center).abs() / unit;
+/// Returns `(facet_sdf, louvers_sdf)`:
+/// - `facet_sdf`: upper-left solid rounded prism facet (the revealed half)
+/// - `louvers_sdf`: three stepped precision horizontal redaction bars (the concealed half)
+fn sd_kakusu_mark(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
+    let u = (fx - center) / unit + 12.0;
+    let v = (fy - center) / unit + 12.0;
 
-    // Rounded viewfinder perimeter ring (half-size 7.9, corner radius 1.6, stroke half-width 0.96)
-    let ring = sd_rounded_box(qx, qy, 0.0, 0.0, 7.9, 7.9, 1.6).abs() - 0.96;
-    // Open the middle of each side (keep only corners where qx >= 3.5 OR qy >= 3.5)
-    let cutout = 3.5 - qx.min(qy);
-    let corner_ring = ring.max(cutout);
+    // Upper-left rounded diagonal facet: intersection of rounded square [3.2..20.8] (r=3.6)
+    // with half-plane `u + v <= 23.2`, smoothly rounded at the two diagonal tips.
+    let sq = sd_rounded_box(u, v, 12.0, 12.0, 8.8, 8.8, 3.6);
+    let diag = (u + v - 23.2) * std::f32::consts::FRAC_1_SQRT_2;
+    // Smooth max (`k = 0.85`) rounds the 45° corners cleanly without sharp spikes.
+    let k = 0.85_f32;
+    let h = (k - (sq - diag).abs()).max(0.0) / k;
+    let facet_d = (sq.max(diag) + h * h * k * 0.25) * unit;
 
-    // Clean rounded end-caps at the bracket tips (3.5, 7.9) and (7.9, 3.5)
-    let cap_h = ((qx - 3.5).powi(2) + (qy - 7.9).powi(2)).sqrt() - 0.96;
-    let cap_v = ((qx - 7.9).powi(2) + (qy - 3.5).powi(2)).sqrt() - 0.96;
-    let frame_d = corner_ring.min(cap_h).min(cap_v) * unit;
+    // Three stepped horizontal redaction louver pills aligned at right=20.8.
+    let b1 = sd_rounded_box(u, v, 17.95, 10.3, 2.85, 1.3, 1.3);
+    let b2 = sd_rounded_box(u, v, 15.65, 14.9, 5.15, 1.3, 1.3);
+    let b3 = sd_rounded_box(u, v, 13.35, 19.5, 7.45, 1.3, 1.3);
+    let louvers_d = b1.min(b2).min(b3) * unit;
 
-    // Centered Hanko Vermilion redaction bar (width 12.4, height 4.3, rx 1.45)
-    let seal_d = sd_rounded_box(qx, qy, 0.0, 0.0, 6.2, 2.15, 1.45) * unit;
-
-    (frame_d, seal_d)
+    (facet_d, louvers_d)
 }
 
 fn blend_watching_dot(rgba: &mut [u8], size: usize, x: usize, y: usize, fx: f32, fy: f32) {
     let dot_dist = ((fx - 34.5).powi(2) + (fy - 9.5).powi(2)).sqrt();
     let halo_cov = (6.4 - dot_dist).clamp(0.0, 1.0);
     if halo_cov > 0.0 {
-        blend_pixel(rgba, size, x, y, [18, 18, 16], halo_cov);
+        blend_pixel(rgba, size, x, y, [10, 10, 10], halo_cov);
     }
-    let dot_cov = (4.4 - dot_dist).clamp(0.0, 1.0);
+    let dot_cov = (4.3 - dot_dist).clamp(0.0, 1.0);
     if dot_cov > 0.0 {
-        blend_pixel(rgba, size, x, y, [46, 158, 107], dot_cov);
+        // Sharp Geist Green live Auto-Watch armed beacon
+        blend_pixel(rgba, size, x, y, [70, 167, 88], dot_cov);
         let spec_dist = ((fx - 33.4).powi(2) + (fy - 8.4).powi(2)).sqrt();
         let spec_cov = (1.8 - spec_dist).clamp(0.0, 1.0);
-        blend_pixel(rgba, size, x, y, [142, 238, 190], dot_cov * spec_cov * 0.55);
+        blend_pixel(rgba, size, x, y, [160, 240, 178], dot_cov * spec_cov * 0.55);
     }
 }
 
-/// Synthesizes a Retina 44×44 anti-aliased Kakusu "Viewfinder Seal" mark for the system tray / menu bar.
-/// - `watching`: adds a crisp jade armed beacon dot at top-right.
-/// - `scan_t`: when `Some(0.0..1.0)`, plays a continuous loop vermilion scan beam inside the viewfinder.
+/// Synthesizes a Retina 44×44 anti-aliased Kakusu "Veiled Prism" mark for the system tray.
+/// - `watching`: adds a crisp Geist Green armed beacon dot at top-right.
+/// - `scan_t`: when `Some(0.0..1.0)`, plays a continuous Geist Blue laser sweep.
 fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_icon::BadIcon> {
     const SIZE: usize = 44;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
     let center = (SIZE as f32) * 0.5;
-    let unit = 32.0_f32 / 24.0;
+    let unit = 30.0_f32 / 24.0;
 
     for y in 0..SIZE {
         for x in 0..SIZE {
             let fx = x as f32 + 0.5;
             let fy = y as f32 + 0.5;
 
-            // Outer warm obsidian squircle seal with top-edge specular rim
+            // Outer obsidian squircle with crisp neutral top-edge specular rim
             let outer_d = sd_rounded_box(fx, fy, center, center, 17.5, 17.5, 6.2);
             let outer_cov = (0.7 - outer_d).clamp(0.0, 1.0);
             if outer_cov > 0.0 {
                 let v = ((fy - 4.5) / 35.0).clamp(0.0, 1.0);
-                let bg_r = (30.0 - v * 10.0).round() as u8;
-                let bg_g = (29.0 - v * 10.0).round() as u8;
-                let bg_b = (26.0 - v * 9.0).round() as u8;
-                blend_pixel(&mut rgba, SIZE, x, y, [bg_r, bg_g, bg_b], outer_cov);
+                let luma = (26.0 - v * 12.0).round() as u8;
+                blend_pixel(&mut rgba, SIZE, x, y, [luma, luma, luma], outer_cov);
 
                 let rim_cov = (1.5 - outer_d.abs()).clamp(0.0, 1.0);
-                let rim_alpha = 0.24 + 0.50 * (1.0 - v).powf(1.5);
+                let rim_alpha = 0.24 + 0.48 * (1.0 - v).powf(1.5);
                 blend_pixel(
                     &mut rgba,
                     SIZE,
                     x,
                     y,
-                    [110, 106, 98],
+                    [130, 130, 130],
                     outer_cov * rim_cov * rim_alpha,
                 );
             }
 
-            // Unified Viewfinder Seal mark inside the aperture
-            let (frame_d, seal_d) = sd_viewfinder_seal(fx, fy, center, unit);
-            let frame_cov = (0.65 - frame_d).clamp(0.0, 1.0);
-            if frame_cov > 0.0 {
-                let frame_alpha = if scan_t.is_some() { 0.78 } else { 0.96 };
-                blend_pixel(
-                    &mut rgba,
-                    SIZE,
-                    x,
-                    y,
-                    [243, 241, 236],
-                    frame_cov * frame_alpha,
-                );
+            // Original "Veiled Prism" mark inside the tile
+            let (facet_d, louvers_d) = sd_kakusu_mark(fx, fy, center, unit);
+            let facet_cov = (0.65 - facet_d).clamp(0.0, 1.0);
+            if facet_cov > 0.0 {
+                let alpha = if scan_t.is_some() { 0.78 } else { 0.96 };
+                blend_pixel(&mut rgba, SIZE, x, y, [245, 245, 245], facet_cov * alpha);
             }
 
             if let Some(t) = scan_t {
-                // Subtle pulsing redaction seal beneath the continuous loop laser sweep
-                let seal_cov = (0.65 - seal_d).clamp(0.0, 1.0);
-                if seal_cov > 0.0 {
-                    let pulse = 0.28 + 0.16 * (t * std::f32::consts::TAU).sin();
-                    blend_pixel(&mut rgba, SIZE, x, y, [229, 72, 43], seal_cov * pulse);
+                let louver_cov = (0.65 - louvers_d).clamp(0.0, 1.0);
+                if louver_cov > 0.0 {
+                    let pulse = 0.35 + 0.25 * (t * std::f32::consts::TAU).sin();
+                    blend_pixel(&mut rgba, SIZE, x, y, [0, 145, 255], louver_cov * pulse);
                 }
 
-                // Seamless ping-pong laser sweep inside the viewfinder brackets
+                // Seamless Geist Blue ping-pong laser sweep
                 let eased = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
-                let beam_y = 11.0 + eased * 22.0;
+                let beam_y = 10.5 + eased * 23.0;
                 let dist_beam = (fy - beam_y).abs();
-                if outer_cov > 0.0 && (9.0..=35.0).contains(&fx) && dist_beam < 6.5 {
+                if outer_cov > 0.0 && (8.5..=35.5).contains(&fx) && dist_beam < 6.5 {
                     let glow = (1.0 - dist_beam / 6.5).powi(2);
                     blend_pixel(
                         &mut rgba,
                         SIZE,
                         x,
                         y,
-                        [229, 72, 43],
-                        glow * 0.52 * outer_cov,
+                        [0, 145, 255],
+                        glow * 0.55 * outer_cov,
                     );
                 }
-                let beam_d = sd_rounded_box(fx, fy, center, beam_y, 12.0, 1.4, 1.0);
+                let beam_d = sd_rounded_box(fx, fy, center, beam_y, 12.5, 1.35, 1.0);
                 let beam_cov = (0.7 - beam_d).clamp(0.0, 1.0);
-                blend_pixel(&mut rgba, SIZE, x, y, [252, 118, 88], beam_cov);
+                blend_pixel(&mut rgba, SIZE, x, y, [120, 200, 255], beam_cov);
             } else {
-                // Soft ambient vermilion bloom around the redaction seal
-                if outer_cov > 0.0 && seal_d > 0.0 && seal_d < 4.8 {
-                    let bloom = (1.0 - seal_d / 4.8).powi(2);
+                // Soft Geist Blue ambient bloom around the redaction louvers
+                if outer_cov > 0.0 && louvers_d > 0.0 && louvers_d < 4.5 {
+                    let bloom = (1.0 - louvers_d / 4.5).powi(2);
                     blend_pixel(
                         &mut rgba,
                         SIZE,
                         x,
                         y,
-                        [229, 72, 43],
-                        bloom * 0.24 * outer_cov,
+                        [0, 145, 255],
+                        bloom * 0.22 * outer_cov,
                     );
                 }
-                let seal_cov = (0.65 - seal_d).clamp(0.0, 1.0);
-                if seal_cov > 0.0 {
-                    blend_pixel(&mut rgba, SIZE, x, y, [238, 78, 48], seal_cov);
+                let louver_cov = (0.65 - louvers_d).clamp(0.0, 1.0);
+                if louver_cov > 0.0 {
+                    blend_pixel(&mut rgba, SIZE, x, y, [18, 152, 255], louver_cov);
                 }
             }
 
@@ -425,14 +416,13 @@ fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_
     Icon::from_rgba(rgba, SIZE as u32, SIZE as u32)
 }
 
-/// Synthesizes a Retina 44×44 jade seal with a progressively drawn checkmark (`progress` in `0.0..=1.0`).
+/// Synthesizes a Retina 44×44 Geist Green seal with a progressively drawn checkmark.
 fn build_success_seal_icon(progress: f32) -> Result<Icon, tray_icon::BadIcon> {
     const SIZE: usize = 44;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
     let center = (SIZE as f32) * 0.5;
     let p = progress.clamp(0.0, 1.0);
 
-    // Checkmark geometry: (13, 22.5) -> (19.5, 29.0) -> (31.5, 15.5)
     let seg1_t = (p / 0.42).clamp(0.0, 1.0);
     let seg2_t = ((p - 0.38) / 0.62).clamp(0.0, 1.0);
 
@@ -448,18 +438,18 @@ fn build_success_seal_icon(progress: f32) -> Result<Icon, tray_icon::BadIcon> {
             let fx = x as f32 + 0.5;
             let fy = y as f32 + 0.5;
 
-            let outer_d = sd_rounded_box(fx, fy, center, center, 17.5, 17.5, 5.5);
+            let outer_d = sd_rounded_box(fx, fy, center, center, 17.5, 17.5, 6.2);
             let outer_cov = (0.7 - outer_d).clamp(0.0, 1.0);
             if outer_cov > 0.0 {
-                blend_pixel(&mut rgba, SIZE, x, y, [22, 114, 74], outer_cov);
-                let rim_cov = (1.6 - outer_d.abs()).clamp(0.0, 1.0);
+                blend_pixel(&mut rgba, SIZE, x, y, [38, 138, 66], outer_cov);
+                let rim_cov = (1.5 - outer_d.abs()).clamp(0.0, 1.0);
                 blend_pixel(
                     &mut rgba,
                     SIZE,
                     x,
                     y,
-                    [78, 204, 146],
-                    outer_cov * rim_cov * 0.7,
+                    [110, 224, 136],
+                    outer_cov * rim_cov * 0.72,
                 );
             }
 
@@ -471,7 +461,7 @@ fn build_success_seal_icon(progress: f32) -> Result<Icon, tray_icon::BadIcon> {
                 d_check = d_check.min(sd_segment(fx, fy, p1.0, p1.1, seg2_end.0, seg2_end.1));
             }
             let check_cov = (2.25 - d_check).clamp(0.0, 1.0);
-            blend_pixel(&mut rgba, SIZE, x, y, [246, 252, 249], check_cov);
+            blend_pixel(&mut rgba, SIZE, x, y, [250, 255, 251], check_cov);
         }
     }
 
@@ -479,7 +469,7 @@ fn build_success_seal_icon(progress: f32) -> Result<Icon, tray_icon::BadIcon> {
 }
 
 /// Synthesizes an anti-aliased macOS Dock squircle icon (`size` × `size` RGBA8)
-/// featuring the warm obsidian Kakusu tile and signature vermilion redaction bar.
+/// featuring the deep obsidian Kakusu tile and original "Veiled Prism" mark.
 #[cfg(target_os = "macos")]
 fn render_dock_icon_png(size: usize) -> Option<Vec<u8>> {
     use image::codecs::png::PngEncoder;
@@ -496,74 +486,58 @@ fn render_dock_icon_png(size: usize) -> Option<Vec<u8>> {
             let fx = x as f32 + 0.5;
             let fy = y as f32 + 0.5;
 
-            // Soft drop shadow beneath the icon tile (filled smoothly behind the squircle)
+            // Soft drop shadow beneath the icon tile
             let shadow_d = sd_rounded_box(fx, fy - s * 0.016, center, center, half, half, radius);
             if shadow_d < s * 0.055 {
                 let falloff = (1.0 - shadow_d.max(0.0) / (s * 0.055)).powi(2);
-                blend_pixel(&mut rgba, size, x, y, [0, 0, 0], falloff * 0.32);
+                blend_pixel(&mut rgba, size, x, y, [0, 0, 0], falloff * 0.36);
             }
 
-            // Warm obsidian icon body with subtle top-to-bottom depth gradient
+            // Deep obsidian machined icon body with subtle vertical sheen
             let body_d = sd_rounded_box(fx, fy, center, center, half, half, radius);
             let body_cov = (0.75 - body_d).clamp(0.0, 1.0);
             if body_cov > 0.0 {
                 let v = ((fy - (center - half)) / (half * 2.0)).clamp(0.0, 1.0);
-                let base_r = (32.0 - v * 12.0).round() as u8;
-                let base_g = (31.0 - v * 12.0).round() as u8;
-                let base_b = (28.0 - v * 11.0).round() as u8;
-                blend_pixel(&mut rgba, size, x, y, [base_r, base_g, base_b], body_cov);
+                let luma = (28.0 - v * 15.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [luma, luma, luma], body_cov);
 
-                // Smooth continuous architectural top-edge specular rim (no vertical step seam)
+                // Subtle cool top-left architectural bevel highlight
                 let rim_cov = (s * 0.011 - body_d.abs()).clamp(0.0, 1.0);
-                let rim_alpha = 0.16 + 0.42 * (1.0 - v).powf(1.6);
+                let rim_alpha = 0.16 + 0.46 * (1.0 - v).powf(1.6);
                 blend_pixel(
                     &mut rgba,
                     size,
                     x,
                     y,
-                    [112, 108, 100],
+                    [138, 142, 150],
                     body_cov * rim_cov * rim_alpha,
                 );
             }
 
-            // Unified "Viewfinder Seal" architectural mark inside the Dock squircle
-            let unit = (half * 1.56) / 24.0;
-            let (frame_d, seal_d) = sd_viewfinder_seal(fx, fy, center, unit);
+            // Original "Veiled Prism" mark inside the Dock squircle
+            let unit = (half * 1.48) / 24.0;
+            let (facet_d, louvers_d) = sd_kakusu_mark(fx, fy, center, unit);
 
-            // Subtle warm vermilion ambient bounce behind the redaction seal
-            if body_cov > 0.0 && seal_d > 0.0 && seal_d < s * 0.14 {
-                let glow = (1.0 - seal_d / (s * 0.14)).powi(2);
-                blend_pixel(&mut rgba, size, x, y, [229, 72, 43], glow * 0.18 * body_cov);
+            // Subtle Geist Blue ambient glow beneath the redaction louvers
+            if body_cov > 0.0 && louvers_d > 0.0 && louvers_d < s * 0.14 {
+                let glow = (1.0 - louvers_d / (s * 0.14)).powi(2);
+                blend_pixel(&mut rgba, size, x, y, [0, 145, 255], glow * 0.22 * body_cov);
             }
 
-            let frame_cov = (0.75 - frame_d).clamp(0.0, 1.0);
-            if frame_cov > 0.0 {
+            let facet_cov = (0.75 - facet_d).clamp(0.0, 1.0);
+            if facet_cov > 0.0 {
                 let lv = ((fy - (center - half * 0.6)) / (half * 1.2)).clamp(0.0, 1.0);
-                let r = (246.0 - lv * 10.0).round() as u8;
-                let g = (244.0 - lv * 10.0).round() as u8;
-                let b = (239.0 - lv * 12.0).round() as u8;
-                blend_pixel(&mut rgba, size, x, y, [r, g, b], frame_cov);
+                let luma = (252.0 - lv * 22.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [luma, luma, luma], facet_cov);
             }
 
-            let seal_cov = (0.75 - seal_d).clamp(0.0, 1.0);
-            if seal_cov > 0.0 {
-                let sv = ((fy - (center - unit * 2.15)) / (unit * 4.3)).clamp(0.0, 1.0);
-                let r = (246.0 - sv * 24.0).round() as u8;
-                let g = (94.0 - sv * 26.0).round() as u8;
-                let b = (60.0 - sv * 18.0).round() as u8;
-                blend_pixel(&mut rgba, size, x, y, [r, g, b], seal_cov);
-                // Smooth top-edge specular sheen fading gently into the vermilion surface
-                let sheen = (1.0 - sv / 0.38).clamp(0.0, 1.0).powi(2);
-                if sheen > 0.001 {
-                    blend_pixel(
-                        &mut rgba,
-                        size,
-                        x,
-                        y,
-                        [255, 224, 212],
-                        seal_cov * sheen * 0.24,
-                    );
-                }
+            let louvers_cov = (0.75 - louvers_d).clamp(0.0, 1.0);
+            if louvers_cov > 0.0 {
+                let sv = ((fy - (center - half * 0.2)) / (half * 0.9)).clamp(0.0, 1.0);
+                let r = (24.0 - sv * 18.0).clamp(0.0, 255.0).round() as u8;
+                let g = (162.0 - sv * 46.0).clamp(0.0, 255.0).round() as u8;
+                let b = (255.0 - sv * 18.0).clamp(0.0, 255.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [r, g, b], louvers_cov);
             }
         }
     }

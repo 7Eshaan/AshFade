@@ -458,66 +458,51 @@ fn render_macos_app_icon_png(size: usize) -> Result<Vec<u8>> {
             let shadow_d = sd_rounded_box(fx, fy - s * 0.016, center, center, half, half, radius);
             if shadow_d < s * 0.055 {
                 let falloff = (1.0 - shadow_d.max(0.0) / (s * 0.055)).powi(2);
-                blend_rgba(&mut rgba, size, x, y, [0, 0, 0], falloff * 0.32);
+                blend_rgba(&mut rgba, size, x, y, [0, 0, 0], falloff * 0.36);
             }
 
             let body_d = sd_rounded_box(fx, fy, center, center, half, half, radius);
             let body_cov = (0.75 - body_d).clamp(0.0, 1.0);
             if body_cov > 0.0 {
                 let v = ((fy - (center - half)) / (half * 2.0)).clamp(0.0, 1.0);
-                let base_r = (32.0 - v * 12.0).round() as u8;
-                let base_g = (31.0 - v * 12.0).round() as u8;
-                let base_b = (28.0 - v * 11.0).round() as u8;
-                blend_rgba(&mut rgba, size, x, y, [base_r, base_g, base_b], body_cov);
+                let luma = (28.0 - v * 15.0).round() as u8;
+                blend_rgba(&mut rgba, size, x, y, [luma, luma, luma], body_cov);
 
                 let rim_cov = (s * 0.011 - body_d.abs()).clamp(0.0, 1.0);
-                let rim_alpha = 0.16 + 0.42 * (1.0 - v).powf(1.6);
+                let rim_alpha = 0.16 + 0.46 * (1.0 - v).powf(1.6);
                 blend_rgba(
                     &mut rgba,
                     size,
                     x,
                     y,
-                    [112, 108, 100],
+                    [138, 142, 150],
                     body_cov * rim_cov * rim_alpha,
                 );
             }
 
-            // Unified "Viewfinder Seal" architectural mark inside the macOS .icns squircle
-            let unit = (half * 1.56) / 24.0;
-            let (frame_d, seal_d) = sd_viewfinder_seal(fx, fy, center, unit);
+            // Original "Veiled Prism" architectural mark inside the macOS .icns squircle
+            let unit = (half * 1.48) / 24.0;
+            let (facet_d, louvers_d) = sd_kakusu_mark(fx, fy, center, unit);
 
-            if body_cov > 0.0 && seal_d > 0.0 && seal_d < s * 0.14 {
-                let glow = (1.0 - seal_d / (s * 0.14)).powi(2);
-                blend_rgba(&mut rgba, size, x, y, [229, 72, 43], glow * 0.18 * body_cov);
+            if body_cov > 0.0 && louvers_d > 0.0 && louvers_d < s * 0.14 {
+                let glow = (1.0 - louvers_d / (s * 0.14)).powi(2);
+                blend_rgba(&mut rgba, size, x, y, [0, 145, 255], glow * 0.22 * body_cov);
             }
 
-            let frame_cov = (0.75 - frame_d).clamp(0.0, 1.0);
-            if frame_cov > 0.0 {
+            let facet_cov = (0.75 - facet_d).clamp(0.0, 1.0);
+            if facet_cov > 0.0 {
                 let lv = ((fy - (center - half * 0.6)) / (half * 1.2)).clamp(0.0, 1.0);
-                let r = (246.0 - lv * 10.0).round() as u8;
-                let g = (244.0 - lv * 10.0).round() as u8;
-                let b = (239.0 - lv * 12.0).round() as u8;
-                blend_rgba(&mut rgba, size, x, y, [r, g, b], frame_cov);
+                let luma = (252.0 - lv * 22.0).round() as u8;
+                blend_rgba(&mut rgba, size, x, y, [luma, luma, luma], facet_cov);
             }
 
-            let seal_cov = (0.75 - seal_d).clamp(0.0, 1.0);
-            if seal_cov > 0.0 {
-                let sv = ((fy - (center - unit * 2.15)) / (unit * 4.3)).clamp(0.0, 1.0);
-                let r = (246.0 - sv * 24.0).round() as u8;
-                let g = (94.0 - sv * 26.0).round() as u8;
-                let b = (60.0 - sv * 18.0).round() as u8;
-                blend_rgba(&mut rgba, size, x, y, [r, g, b], seal_cov);
-                let sheen = (1.0 - sv / 0.38).clamp(0.0, 1.0).powi(2);
-                if sheen > 0.001 {
-                    blend_rgba(
-                        &mut rgba,
-                        size,
-                        x,
-                        y,
-                        [255, 224, 212],
-                        seal_cov * sheen * 0.24,
-                    );
-                }
+            let louvers_cov = (0.75 - louvers_d).clamp(0.0, 1.0);
+            if louvers_cov > 0.0 {
+                let sv = ((fy - (center - half * 0.2)) / (half * 0.9)).clamp(0.0, 1.0);
+                let r = (24.0 - sv * 18.0).clamp(0.0, 255.0).round() as u8;
+                let g = (162.0 - sv * 46.0).clamp(0.0, 255.0).round() as u8;
+                let b = (255.0 - sv * 18.0).clamp(0.0, 255.0).round() as u8;
+                blend_rgba(&mut rgba, size, x, y, [r, g, b], louvers_cov);
             }
         }
     }
@@ -529,17 +514,19 @@ fn render_macos_app_icon_png(size: usize) -> Result<Vec<u8>> {
     Ok(png)
 }
 
-fn sd_viewfinder_seal(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
-    let qx = (fx - center).abs() / unit;
-    let qy = (fy - center).abs() / unit;
-    let ring = sd_rounded_box(qx, qy, 0.0, 0.0, 7.9, 7.9, 1.6).abs() - 0.96;
-    let cutout = 3.5 - qx.min(qy);
-    let corner_ring = ring.max(cutout);
-    let cap_h = ((qx - 3.5).powi(2) + (qy - 7.9).powi(2)).sqrt() - 0.96;
-    let cap_v = ((qx - 7.9).powi(2) + (qy - 3.5).powi(2)).sqrt() - 0.96;
-    let frame_d = corner_ring.min(cap_h).min(cap_v) * unit;
-    let seal_d = sd_rounded_box(qx, qy, 0.0, 0.0, 6.2, 2.15, 1.45) * unit;
-    (frame_d, seal_d)
+fn sd_kakusu_mark(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
+    let u = (fx - center) / unit + 12.0;
+    let v = (fy - center) / unit + 12.0;
+    let sq = sd_rounded_box(u, v, 12.0, 12.0, 8.8, 8.8, 3.6);
+    let diag = (u + v - 23.2) * std::f32::consts::FRAC_1_SQRT_2;
+    let k = 0.85_f32;
+    let h = (k - (sq - diag).abs()).max(0.0) / k;
+    let facet_d = (sq.max(diag) + h * h * k * 0.25) * unit;
+    let b1 = sd_rounded_box(u, v, 17.95, 10.3, 2.85, 1.3, 1.3);
+    let b2 = sd_rounded_box(u, v, 15.65, 14.9, 5.15, 1.3, 1.3);
+    let b3 = sd_rounded_box(u, v, 13.35, 19.5, 7.45, 1.3, 1.3);
+    let louvers_d = b1.min(b2).min(b3) * unit;
+    (facet_d, louvers_d)
 }
 
 fn sd_rounded_box(

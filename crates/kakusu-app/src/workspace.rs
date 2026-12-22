@@ -1,10 +1,10 @@
 //! Main GPUI view implementing the Kakusu workspace.
 //!
-//! Visual direction (Sumi Dark & Washi Light):
-//! - Integrated transparent macOS titlebar with draggable chrome and custom Hanko vermilion mark.
-//! - Critically-damped GPUI `SpringAnimation` indicators on Mode, Style, Preset, and Auto-Watch.
-//! - Atelier drafting-table dot grid on the canvas with an authentic live redaction specimen.
-//! - Smooth cubic ease-out laser scanline with staggered detection reveal and Retina menu bar
+//! Visual direction (Obsidian Dark & Porcelain Light — pure monochrome):
+//! - Integrated transparent macOS titlebar with draggable chrome and monochrome Viewfinder Seal.
+//! - Analytic GPUI `SpringAnimation` physics on Mode, Style, Preset, Liquid Toggles, and Settings.
+//! - Architectural dot grid on the canvas with an authentic monochrome `.env` redaction specimen.
+//! - Smooth cubic ease-out optical scanline with staggered detection reveal and Retina menu bar
 //!   scanning / checkmark draw-in animations.
 
 mod canvas;
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     Bounds, Context, ExternalPaths, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
-    SharedString, SpringConfig, Task, Window, actions, div, prelude::*,
+    SharedString, Task, Window, actions, div, prelude::*,
 };
 use image::RgbImage;
 use kakusu_core::{
@@ -63,10 +63,6 @@ pub(crate) enum LaunchAction {
     /// Surface an actionable error toast (e.g., screen recording permission denied).
     ShowError(String),
 }
-
-/// Critically-damped spring (`zeta ≈ 1.0`, zero bounce/overshoot, settles in ~220 ms)
-/// matching Taste Skill motion physics for segmented thumbs and switches.
-const CRISP_SPRING: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
 
 /// Built-in synthetic `.env` terminal sample screenshot (62 KB, 100% fake secrets)
 /// embedded for 1-click "Try sample" first-launch experience with zero disk/network I/O.
@@ -242,6 +238,10 @@ pub(crate) struct KakusuWorkspace {
     pan: (f32, f32),
     settings_open: bool,
     settings_generation: u64,
+    theme_generation: u64,
+    copy_confirm_generation: u64,
+    padding_generation: u64,
+    zoom_generation: u64,
     show_overlays: bool,
     compare: Compare,
     view_mode: ViewMode,
@@ -312,6 +312,10 @@ impl KakusuWorkspace {
             pan: (0.0, 0.0),
             settings_open: false,
             settings_generation: 0,
+            theme_generation: 0,
+            copy_confirm_generation: 0,
+            padding_generation: 0,
+            zoom_generation: 0,
             show_overlays: true,
             compare: Compare::default(),
             view_mode: ViewMode::Redacted,
@@ -384,13 +388,7 @@ impl KakusuWorkspace {
     }
 
     const fn monospace_font() -> &'static str {
-        if cfg!(target_os = "macos") {
-            "Menlo"
-        } else if cfg!(target_os = "windows") {
-            "Consolas"
-        } else {
-            "monospace"
-        }
+        crate::fonts::MONO
     }
 
     fn persist_config(&self, cx: &mut Context<Self>) {
@@ -736,12 +734,7 @@ impl KakusuWorkspace {
                     if let Some(job) = job
                         && (found_any || job.origin == Origin::Paste)
                     {
-                        let prefix = if job.origin == Origin::Paste {
-                            "Auto-copied"
-                        } else {
-                            "Auto-cleaned"
-                        };
-                        view.copy_clean_with_prefix(prefix, Some(job), false, window, cx);
+                        view.copy_clean(Some(job), false, window, cx);
                     }
                 } else {
                     tracing::warn!("OCR scan failed, export blocked");
@@ -929,16 +922,15 @@ impl KakusuWorkspace {
     }
 
     fn handle_copy_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.copy_clean_with_prefix("Copied clean PNG", None, false, window, cx);
+        self.copy_clean(None, false, window, cx);
     }
 
     fn handle_copy_and_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.copy_clean_with_prefix("Copied clean PNG", None, true, window, cx);
+        self.copy_clean(None, true, window, cx);
     }
 
-    fn copy_clean_with_prefix(
+    fn copy_clean(
         &mut self,
-        prefix: &'static str,
         job: Option<Job>,
         hide_after: bool,
         window: &mut Window,
@@ -956,9 +948,7 @@ impl KakusuWorkspace {
         let original = Arc::clone(&session.original);
         let detections = session.detections.clone();
         let style = self.config.style;
-        let enabled_count = detections.iter().filter(|d| d.enabled).count();
         let revision = (self.scan_generation, self.preview_generation);
-        let was_reviewed = self.scan == ScanState::Reviewed;
 
         // Offload full-frame redaction + clean PNG encoding off the UI thread (0 ms UI stall on 4K).
         self.copy_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1000,14 +990,6 @@ impl KakusuWorkspace {
                             Ok(true) => {
                                 view.play_tray_success_animation(window, cx);
                                 view.trigger_copy_confirm(window, cx);
-                                let msg = if was_reviewed {
-                                    format!("Copied after manual review · {enabled_count} hidden")
-                                } else if enabled_count == 0 {
-                                    format!("{prefix} · 0 regions hidden")
-                                } else {
-                                    format!("{prefix} · {enabled_count} hidden · metadata stripped")
-                                };
-                                view.show_toast(msg, false, window, cx);
                                 if hide_after {
                                     #[cfg(target_os = "windows")]
                                     window.minimize_window();
@@ -1035,9 +1017,10 @@ impl KakusuWorkspace {
         }));
     }
 
-    /// Morphs the primary Copy button into a jade `Copied ✓` confirmation for 1.8 s in place.
+    /// Morphs the primary Copy button into a monochrome confirmed state for 1.8 s in place.
     fn trigger_copy_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.copied_confirm = true;
+        self.copy_confirm_generation = self.copy_confirm_generation.wrapping_add(1);
         cx.notify();
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
@@ -1437,6 +1420,7 @@ impl KakusuWorkspace {
             return;
         }
         self.config.padding_px = next;
+        self.padding_generation = self.padding_generation.wrapping_add(1);
         self.persist_config(cx);
         self.rerun_detectors_on_cached_ocr(true, window, cx);
     }
@@ -1484,6 +1468,7 @@ impl KakusuWorkspace {
         }
         let prev_zoom = self.zoom;
         self.zoom = clamped;
+        self.zoom_generation = self.zoom_generation.wrapping_add(1);
         if self.zoom <= 1.01 {
             self.pan = (0.0, 0.0);
         } else if prev_zoom > 0.0 {
@@ -1520,6 +1505,9 @@ impl KakusuWorkspace {
 
     fn handle_zoom_reset(&mut self, cx: &mut Context<Self>) {
         if self.session.is_some() {
+            if (self.zoom - 1.0).abs() > 0.005 {
+                self.zoom_generation = self.zoom_generation.wrapping_add(1);
+            }
             self.zoom = 1.0;
             self.pan = (0.0, 0.0);
             cx.notify();
@@ -1593,12 +1581,17 @@ impl KakusuWorkspace {
         self.view_mode = mode;
         self.drag_selection = None;
         self.compare.cancel();
+        if mode == ViewMode::Split {
+            self.compare
+                .begin_hint_if_pending(Instant::now(), cx.reduce_motion());
+        }
         self.hovered_detection = None;
         cx.notify();
     }
 
     fn handle_toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.config.theme = self.config.theme.toggle();
+        self.theme_generation = self.theme_generation.wrapping_add(1);
         self.persist_config(cx);
         cx.notify();
     }
@@ -1642,8 +1635,8 @@ impl KakusuWorkspace {
             return;
         }
         if self.view_mode == ViewMode::Split {
-            if let Some(at) = self.split_position(event.position) {
-                self.compare.press(at, Instant::now());
+            if let Some((x_px, width_px)) = self.split_pointer_px(event.position) {
+                self.compare.press_px(x_px, width_px, Instant::now());
             }
             cx.notify();
             return;
@@ -1674,8 +1667,8 @@ impl KakusuWorkspace {
         if self.compare.held() {
             if !event.dragging() {
                 self.compare.cancel();
-            } else if let Some(at) = self.split_position(event.position) {
-                self.compare.move_to(at, Instant::now());
+            } else if let Some((x_px, width_px)) = self.split_pointer_px(event.position) {
+                self.compare.move_px(x_px, width_px, Instant::now());
             }
             cx.notify();
             return;
@@ -1722,15 +1715,22 @@ impl KakusuWorkspace {
         cx.notify();
     }
 
-    fn split_position(&self, pos: Point<Pixels>) -> Option<f32> {
+    fn split_pointer_px(&self, pos: Point<Pixels>) -> Option<(f32, f32)> {
         let bounds = self.image_bounds.get()?;
         let width = f32::from(bounds.size.width);
-        (width > 0.0).then(|| (f32::from(pos.x - bounds.left()) / width).clamp(0.0, 1.0))
+        (width > 0.0).then(|| (f32::from(pos.x - bounds.left()), width))
     }
 
     fn nudge_split(&mut self, step: f32, cx: &mut Context<Self>) {
         if self.view_mode == ViewMode::Split && !self.settings_open {
             self.compare.nudge(step);
+            cx.notify();
+        }
+    }
+
+    fn set_split_target(&mut self, target: f32, cx: &mut Context<Self>) {
+        if self.view_mode == ViewMode::Split && !self.settings_open {
+            self.compare.set_target(target);
             cx.notify();
         }
     }
@@ -1995,6 +1995,46 @@ impl KakusuWorkspace {
             cx.quit();
         }))
     }
+    fn handle_workspace_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if !self.settings_open && !key.modifiers.modified() && self.review_key(&key.key, window, cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if self.view_mode != ViewMode::Split
+            || self.settings_open
+            || key.modifiers.control
+            || key.modifiers.alt
+            || key.modifiers.platform
+        {
+            return;
+        }
+        let unit_step = if key.modifiers.shift { 0.1 } else { 0.01 };
+        match key.key.as_str() {
+            "tab" => {
+                window.focus_next(cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            "left" | "down" => self.nudge_split(-unit_step, cx),
+            "right" | "up" => self.nudge_split(unit_step, cx),
+            "pagedown" => self.nudge_split(-0.1, cx),
+            "pageup" => self.nudge_split(0.1, cx),
+            "home" => self.set_split_target(0.0, cx),
+            "end" => self.set_split_target(1.0, cx),
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
 }
 
 impl Render for KakusuWorkspace {
@@ -2017,35 +2057,7 @@ impl Render for KakusuWorkspace {
             .track_focus(&self.focus_handle)
             .tab_group()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let key = &event.keystroke;
-                if !this.settings_open
-                    && !key.modifiers.modified()
-                    && this.review_key(&key.key, window, cx)
-                {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.view_mode != ViewMode::Split
-                    || this.settings_open
-                    || key.modifiers.modified()
-                {
-                    return;
-                }
-                let step = match key.key.as_str() {
-                    "tab" => {
-                        window.focus_next(cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        return;
-                    }
-                    "left" => -0.1,
-                    "right" => 0.1,
-                    _ => return,
-                };
-                this.nudge_split(step, cx);
-                window.prevent_default();
-                cx.stop_propagation();
+                this.handle_workspace_key_down(event, window, cx);
             }))
             .on_mouse_up_out(
                 MouseButton::Left,
@@ -2085,6 +2097,7 @@ impl Render for KakusuWorkspace {
             .flex()
             .flex_col()
             .size_full()
+            .font_family(crate::fonts::SANS)
             .bg(pal.bg_canvas)
             .text_color(pal.text_primary)
             .child(self.render_header(&pal, cx))

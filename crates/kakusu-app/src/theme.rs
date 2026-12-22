@@ -1,12 +1,11 @@
-//! Sumi Dark (default) and Washi Light architectural color systems.
+//! Monochrome Geist-inspired color system (Obsidian Dark default & Porcelain Light)
+//! paired with sharp, high-contrast Geist semantic color scales.
 //!
-//! Design principles:
-//! - 90–95% warm architectural neutrals (warm obsidian / Japanese washi paper; never pure `#000`
-//!   or cold Tailwind slate).
-//! - Single signature accent: Hanko Vermilion (`#E5482B` dark / `#C93B20` light), reserved for the
-//!   primary action, seal emblem, scan beam, and active divider.
-//! - Zero violet or lavender anywhere in the palette or semantic detection badges.
-//! - Crisp 1px hairlines and theme-aware detection overlay chips.
+//! Architecture:
+//! - ~92% pure achromatic shell (Geist Gray 1–10 + Background 1–2 + inverted primary CTA).
+//! - ~8% surgical Geist semantic accents (Blue, Green, Red, Amber, Teal, Pink, Purple)
+//!   applied purposefully to active switches, scanning optics, confirmation states,
+//!   alerts, and secret classification chips.
 
 #![allow(clippy::unreadable_literal)]
 
@@ -18,10 +17,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ThemeMode {
-    /// Warm obsidian architectural dark mode (default).
+    /// True obsidian carbon dark mode (default).
     #[default]
     Dark,
-    /// Warm paper & carbon ink light mode.
+    /// Crisp gallery porcelain light mode.
     Light,
 }
 
@@ -45,134 +44,294 @@ impl ThemeMode {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Palette {
     pub(crate) mode: ThemeMode,
+    /// Primary workspace backdrop (`Geist Background 1`).
     pub(crate) bg_canvas: Hsla,
+    /// Header, bottom bar, and drawer chrome (`Geist Background 2`).
     pub(crate) bg_chrome: Hsla,
+    /// Resting card and control fill (`Geist Gray 1`).
     pub(crate) bg_surface: Hsla,
+    /// Recessed track and code-specimen surface.
     pub(crate) bg_track: Hsla,
+    /// Raised control and active segmented thumb fill.
     pub(crate) bg_elevated: Hsla,
+    /// Translucent floating canvas HUD surface.
     pub(crate) bg_hud: Hsla,
+    /// Hover surface fill (`Geist Gray 2`).
     pub(crate) bg_hover: Hsla,
+    /// Active/pressed surface fill (`Geist Gray 3`).
     pub(crate) bg_active: Hsla,
+    /// Subtle structural hairline (`Geist Gray 4`).
     pub(crate) border_subtle: Hsla,
+    /// Default control border (`Geist Gray 5`).
+    pub(crate) border_default: Hsla,
+    /// Hover and active frame border (`Geist Gray 6`).
     pub(crate) border_strong: Hsla,
-    pub(crate) grid_dot: Hsla,
+    /// Opening architectural grid hairline & intersection crosshair colors.
+    pub(crate) grid_line: Hsla,
+    pub(crate) grid_cross: Hsla,
+    /// Primary ink (`Geist Gray 10`).
     pub(crate) text_primary: Hsla,
+    /// Secondary ink (`Geist Gray 9`).
     pub(crate) text_secondary: Hsla,
+    /// Tertiary metadata & quiet hints.
     pub(crate) text_muted: Hsla,
-    pub(crate) accent: Hsla,
-    pub(crate) accent_hover: Hsla,
-    pub(crate) accent_active: Hsla,
-    pub(crate) accent_fill: Hsla,
-    pub(crate) accent_border: Hsla,
-    pub(crate) accent_text: Hsla,
-    pub(crate) jade: Hsla,
-    pub(crate) jade_bg: Hsla,
-    pub(crate) jade_border: Hsla,
-    pub(crate) jade_text: Hsla,
-    pub(crate) warn_bg: Hsla,
-    pub(crate) warn_border: Hsla,
-    pub(crate) warn_text: Hsla,
+    /// High-contrast inverted monochrome primary CTA (`#EDEDED` dark / `#111111` light).
+    pub(crate) cta_bg: Hsla,
+    pub(crate) cta_hover: Hsla,
+    pub(crate) cta_active: Hsla,
+    pub(crate) cta_text: Hsla,
+    /// Subtle monochrome highlight tint.
+    pub(crate) soft_fill: Hsla,
+    /// Geist Blue scale — focus rings, settings switches, scanning optics, active cards.
+    pub(crate) blue: Hsla,
+    pub(crate) blue_bg: Hsla,
+    pub(crate) blue_border: Hsla,
+    pub(crate) blue_text: Hsla,
+    /// Geist Green scale — Auto-Watch live armed, Copied confirmation, Ready status.
+    pub(crate) green: Hsla,
+    pub(crate) green_bg: Hsla,
+    pub(crate) green_border: Hsla,
+    pub(crate) green_text: Hsla,
+    /// Geist Red scale — critical keys, errors, scan failure.
+    pub(crate) red: Hsla,
+    pub(crate) red_bg: Hsla,
+    pub(crate) red_border: Hsla,
+    pub(crate) red_text: Hsla,
+    /// Geist Amber scale — tokens, contextual `.env` secrets, manual review state.
+    pub(crate) amber: Hsla,
+    /// Geist Teal scale — network addresses, allowlisted domain suffixes.
+    pub(crate) teal_bg: Hsla,
+    pub(crate) teal_border: Hsla,
+    pub(crate) teal_text: Hsla,
+    /// Inactive liquid switch track & thumb tokens.
+    pub(crate) switch_off_bg: Hsla,
+    pub(crate) switch_off_thumb: Hsla,
+    pub(crate) switch_on_thumb: Hsla,
+    /// Disabled/skipped detection box tokens.
     pub(crate) disabled_box_border: Hsla,
     pub(crate) disabled_box_fill: Hsla,
+    /// Translucent Geist-style shadow colors.
     pub(crate) shadow_subtle: Hsla,
+    pub(crate) shadow_hud: Hsla,
     pub(crate) shadow_stage: Hsla,
     pub(crate) thumb_border: Hsla,
     pub(crate) rim_light: Hsla,
-    pub(crate) rim_accent: Hsla,
+    pub(crate) rim_cta: Hsla,
+    /// Keycap (`<kbd>`) tokens.
     pub(crate) kbd_bg: Hsla,
     pub(crate) kbd_border: Hsla,
-    pub(crate) kbd_shadow: Hsla,
+    pub(crate) kbd_text: Hsla,
+    pub(crate) kbd_on_cta_bg: Hsla,
+    pub(crate) kbd_on_cta_border: Hsla,
+    pub(crate) kbd_on_cta_text: Hsla,
+    /// Backdrop scrim for slide-over sheet.
+    pub(crate) backdrop_scrim: Hsla,
 }
 
 impl Palette {
+    pub(crate) const fn is_dark(&self) -> bool {
+        matches!(self.mode, ThemeMode::Dark)
+    }
+
     pub(crate) fn for_mode(mode: ThemeMode) -> Self {
         match mode {
-            ThemeMode::Dark => Self {
-                mode,
-                bg_canvas: rgb(0x111110).into(),
-                bg_chrome: rgb(0x161614).into(),
-                bg_surface: rgb(0x1b1b18).into(),
-                bg_track: rgb(0x121210).into(),
-                bg_elevated: rgb(0x23231f).into(),
-                bg_hud: rgba(0x161614eb).into(),
-                bg_hover: rgb(0x2c2c27).into(),
-                bg_active: rgb(0x191916).into(),
-                border_subtle: rgb(0x282823).into(),
-                border_strong: rgb(0x3b3b34).into(),
-                grid_dot: rgb(0x262620).into(),
-                text_primary: rgb(0xf3f1ec).into(),
-                text_secondary: rgb(0xa8a499).into(),
-                text_muted: rgb(0x726e65).into(),
-                accent: rgb(0xe5482b).into(),
-                accent_hover: rgb(0xf0573a).into(),
-                accent_active: rgb(0xc83b21).into(),
-                accent_fill: rgba(0xe5482b21).into(),
-                accent_border: rgba(0xe5482b6b).into(),
-                accent_text: rgb(0xfaf9f5).into(),
-                jade: rgb(0x2e9e6b).into(),
-                jade_bg: rgb(0x11241a).into(),
-                jade_border: rgb(0x214d37).into(),
-                jade_text: rgb(0x66d19e).into(),
-                warn_bg: rgb(0x2b1613).into(),
-                warn_border: rgb(0x6b281f).into(),
-                warn_text: rgb(0xf49d8d).into(),
-                disabled_box_border: rgba(0x8a877e80).into(),
-                disabled_box_fill: rgba(0x16161420).into(),
-                shadow_subtle: rgba(0x00000048).into(),
-                shadow_stage: rgba(0x00000078).into(),
-                thumb_border: rgb(0x383831).into(),
-                rim_light: rgba(0xffffff12).into(),
-                rim_accent: rgba(0xffffff30).into(),
-                kbd_bg: rgb(0x1a1a17).into(),
-                kbd_border: rgb(0x33332d).into(),
-                kbd_shadow: rgba(0x0a0a09cc).into(),
-            },
-            ThemeMode::Light => Self {
-                mode,
-                bg_canvas: rgb(0xf3f1eb).into(),
-                bg_chrome: rgb(0xfaf9f5).into(),
-                bg_surface: rgb(0xffffff).into(),
-                bg_track: rgb(0xeae7df).into(),
-                bg_elevated: rgb(0xffffff).into(),
-                bg_hud: rgba(0xfaf9f5f0).into(),
-                bg_hover: rgb(0xf1eee7).into(),
-                bg_active: rgb(0xe6e2d8).into(),
-                border_subtle: rgb(0xdfdcd2).into(),
-                border_strong: rgb(0xc6c1b4).into(),
-                grid_dot: rgb(0xd5d1c6).into(),
-                text_primary: rgb(0x161614).into(),
-                text_secondary: rgb(0x57544c).into(),
-                text_muted: rgb(0x858176).into(),
-                accent: rgb(0xc93b20).into(),
-                accent_hover: rgb(0xb43219).into(),
-                accent_active: rgb(0x9b2913).into(),
-                accent_fill: rgba(0xc93b2017).into(),
-                accent_border: rgba(0xc93b2059).into(),
-                accent_text: rgb(0xfaf9f5).into(),
-                jade: rgb(0x1a7f52).into(),
-                jade_bg: rgb(0xebf7f1).into(),
-                jade_border: rgb(0x9bd6b9).into(),
-                jade_text: rgb(0x13633f).into(),
-                warn_bg: rgb(0xfdf0ed).into(),
-                warn_border: rgb(0xeba99d).into(),
-                warn_text: rgb(0xa62c17).into(),
-                disabled_box_border: rgba(0x85817699).into(),
-                disabled_box_fill: rgba(0x85817618).into(),
-                shadow_subtle: rgba(0x16161414).into(),
-                shadow_stage: rgba(0x16161420).into(),
-                thumb_border: rgb(0xd5d0c4).into(),
-                rim_light: rgba(0xffffffd8).into(),
-                rim_accent: rgba(0xffffff38).into(),
-                kbd_bg: rgb(0xf3f1eb).into(),
-                kbd_border: rgb(0xd5d1c6).into(),
-                kbd_shadow: rgba(0xd5d1c6cc).into(),
-            },
+            ThemeMode::Dark => Self::dark(),
+            ThemeMode::Light => Self::light(),
         }
     }
 
-    /// Crisp subtle elevation + 1px inner top specular rim for active segmented thumbs.
+    fn dark() -> Self {
+        Self {
+            mode: ThemeMode::Dark,
+            bg_canvas: rgb(0x0a0a0a).into(),
+            bg_chrome: rgb(0x0f0f0f).into(),
+            bg_surface: rgb(0x141414).into(),
+            bg_track: rgb(0x0c0c0c).into(),
+            bg_elevated: rgb(0x1c1c1c).into(),
+            bg_hud: rgba(0x121212ef).into(),
+            bg_hover: rgb(0x232323).into(),
+            bg_active: rgb(0x2a2a2a).into(),
+            border_subtle: rgb(0x1f1f1f).into(),
+            border_default: rgb(0x2b2b2b).into(),
+            border_strong: rgb(0x404040).into(),
+            grid_line: rgba(0xffff_ff0e).into(),
+            grid_cross: rgba(0xffff_ff26).into(),
+            text_primary: rgb(0xf5f5f5).into(),
+            text_secondary: rgb(0xa1a1a1).into(),
+            text_muted: rgb(0x6b6b6b).into(),
+            cta_bg: rgb(0xf2f2f2).into(),
+            cta_hover: rgb(0xffffff).into(),
+            cta_active: rgb(0xd9d9d9).into(),
+            cta_text: rgb(0x0a0a0a).into(),
+            soft_fill: rgba(0xffffff0f).into(),
+            blue: rgb(0x0091ff).into(),
+            blue_bg: rgb(0x0a1c36).into(),
+            blue_border: rgb(0x0f4488).into(),
+            blue_text: rgb(0x52a8ff).into(),
+            green: rgb(0x46a758).into(),
+            green_bg: rgb(0x0d2414).into(),
+            green_border: rgb(0x1e562c).into(),
+            green_text: rgb(0x62c073).into(),
+            red: rgb(0xe5484d).into(),
+            red_bg: rgb(0x2b1216).into(),
+            red_border: rgb(0x6d252d).into(),
+            red_text: rgb(0xff6166).into(),
+            amber: rgb(0xffb224).into(),
+            teal_bg: rgb(0x092420).into(),
+            teal_border: rgb(0x14574e).into(),
+            teal_text: rgb(0x2dd4bf).into(),
+            switch_off_bg: rgb(0x262626).into(),
+            switch_off_thumb: rgb(0x8e8e8e).into(),
+            switch_on_thumb: rgb(0xffffff).into(),
+            disabled_box_border: rgba(0xa1a1a178).into(),
+            disabled_box_fill: rgba(0x0a0a0a24).into(),
+            shadow_subtle: rgba(0x00000055).into(),
+            shadow_hud: rgba(0x00000078).into(),
+            shadow_stage: rgba(0x00000099).into(),
+            thumb_border: rgb(0x323232).into(),
+            rim_light: rgba(0xffffff10).into(),
+            rim_cta: rgba(0xffffff40).into(),
+            kbd_bg: rgb(0x171717).into(),
+            kbd_border: rgb(0x2e2e2e).into(),
+            kbd_text: rgb(0x8f8f8f).into(),
+            kbd_on_cta_bg: rgba(0x0a0a0a16).into(),
+            kbd_on_cta_border: rgba(0x0a0a0a28).into(),
+            kbd_on_cta_text: rgb(0x1f1f1f).into(),
+            backdrop_scrim: rgba(0x00000068).into(),
+        }
+    }
+
+    fn light() -> Self {
+        Self {
+            mode: ThemeMode::Light,
+            bg_canvas: rgb(0xf7f7f7).into(),
+            bg_chrome: rgb(0xffffff).into(),
+            bg_surface: rgb(0xffffff).into(),
+            bg_track: rgb(0xf0f0f0).into(),
+            bg_elevated: rgb(0xffffff).into(),
+            bg_hud: rgba(0xfffffff2).into(),
+            bg_hover: rgb(0xf2f2f2).into(),
+            bg_active: rgb(0xe8e8e8).into(),
+            border_subtle: rgb(0xe8e8e8).into(),
+            border_default: rgb(0xdadada).into(),
+            border_strong: rgb(0xb8b8b8).into(),
+            grid_line: rgba(0x0000_000c).into(),
+            grid_cross: rgba(0x0000_0024).into(),
+            text_primary: rgb(0x111111).into(),
+            text_secondary: rgb(0x5c5c5c).into(),
+            text_muted: rgb(0x8a8a8a).into(),
+            cta_bg: rgb(0x111111).into(),
+            cta_hover: rgb(0x242424).into(),
+            cta_active: rgb(0x000000).into(),
+            cta_text: rgb(0xffffff).into(),
+            soft_fill: rgba(0x0000000a).into(),
+            blue: rgb(0x0070f3).into(),
+            blue_bg: rgb(0xedf5ff).into(),
+            blue_border: rgb(0x99c9ff).into(),
+            blue_text: rgb(0x005ecc).into(),
+            green: rgb(0x297c3b).into(),
+            green_bg: rgb(0xebf9ee).into(),
+            green_border: rgb(0x9bd9aa).into(),
+            green_text: rgb(0x1e632d).into(),
+            red: rgb(0xd93036).into(),
+            red_bg: rgb(0xfff0f0).into(),
+            red_border: rgb(0xf5b5b8).into(),
+            red_text: rgb(0xb91c22).into(),
+            amber: rgb(0xd97706).into(),
+            teal_bg: rgb(0xeafaf8).into(),
+            teal_border: rgb(0x8ce0d6).into(),
+            teal_text: rgb(0x0a6e65).into(),
+            switch_off_bg: rgb(0xd8d8d8).into(),
+            switch_off_thumb: rgb(0xffffff).into(),
+            switch_on_thumb: rgb(0xffffff).into(),
+            disabled_box_border: rgba(0x7373738c).into(),
+            disabled_box_fill: rgba(0x73737314).into(),
+            shadow_subtle: rgba(0x0000000f).into(),
+            shadow_hud: rgba(0x00000018).into(),
+            shadow_stage: rgba(0x0000001c).into(),
+            thumb_border: rgb(0xd8d8d8).into(),
+            rim_light: rgba(0xffffffcc).into(),
+            rim_cta: rgba(0xffffff24).into(),
+            kbd_bg: rgb(0xf4f4f4).into(),
+            kbd_border: rgb(0xdcdcdc).into(),
+            kbd_text: rgb(0x6e6e6e).into(),
+            kbd_on_cta_bg: rgba(0xffffff1c).into(),
+            kbd_on_cta_border: rgba(0xffffff2e).into(),
+            kbd_on_cta_text: rgb(0xe5e5e5).into(),
+            backdrop_scrim: rgba(0x0000002e).into(),
+        }
+    }
+
+    /// Crisp Geist `material-small` elevation for active segmented thumbs and switch knobs.
     pub(crate) fn thumb_shadows(&self) -> Vec<BoxShadow> {
         vec![
+            BoxShadow {
+                color: self.shadow_subtle,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.5),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.rim_light,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+        ]
+    }
+
+    /// Whisper-subtle 1px top inset highlight for resting monochrome buttons.
+    pub(crate) fn control_shadows(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: self.shadow_subtle,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.rim_light,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+        ]
+    }
+
+    /// Elevated primary CTA shadow (`material-small` + crisp top edge).
+    pub(crate) fn primary_shadows(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: self.shadow_hud,
+                offset: point(px(0.0), px(1.5)),
+                blur_radius: px(4.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.rim_cta,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+        ]
+    }
+
+    /// Floating HUD & tooltip shadow (`Geist material-menu`).
+    pub(crate) fn hud_shadows(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: self.shadow_hud,
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(18.0),
+                spread_radius: px(-4.0),
+                inset: false,
+            },
             BoxShadow {
                 color: self.shadow_subtle,
                 offset: point(px(0.0), px(1.0)),
@@ -190,56 +349,14 @@ impl Palette {
         ]
     }
 
-    /// 1px inner top-edge specular rim for elevated chrome buttons & pills.
-    pub(crate) fn control_shadows(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: self.rim_light,
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(0.0),
-            inset: true,
-        }]
-    }
-
-    /// Elevated primary CTA shadow with crisp 1px top specular highlight.
-    pub(crate) fn primary_shadows(&self) -> Vec<BoxShadow> {
-        vec![
-            BoxShadow {
-                color: self.shadow_subtle,
-                offset: point(px(0.0), px(1.5)),
-                blur_radius: px(4.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: self.rim_accent,
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(0.0),
-                inset: true,
-            },
-        ]
-    }
-
-    /// Subtle 1px bottom bevel for tactile `<kbd>` shortcut keycap pills.
-    pub(crate) fn kbd_shadows(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: self.kbd_shadow,
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
-    }
-
-    /// Deep architectural frame shadow + subtle top rim for the screenshot stage and cards.
+    /// Deep architectural shadow for the hero slab, screenshot stage, and slide-over sheet.
     pub(crate) fn stage_shadows(&self) -> Vec<BoxShadow> {
         vec![
             BoxShadow {
                 color: self.shadow_stage,
-                offset: point(px(0.0), px(16.0)),
-                blur_radius: px(40.0),
-                spread_radius: px(-10.0),
+                offset: point(px(0.0), px(18.0)),
+                blur_radius: px(44.0),
+                spread_radius: px(-12.0),
                 inset: false,
             },
             BoxShadow {
@@ -259,107 +376,99 @@ impl Palette {
         ]
     }
 
-    /// Returns `(border, translucent_fill, chip_bg, chip_text)` for a [`SecretKind`].
-    /// Strictly violet-free editorial palette tuned for high contrast in both themes.
-    pub(crate) fn kind_colors(&self, kind: SecretKind) -> (Hsla, Hsla, Hsla, Hsla) {
-        match (self.mode, kind) {
-            // Vermilion: critical API keys & private cryptographic material
-            (ThemeMode::Dark, SecretKind::ApiKey | SecretKind::PrivateKey) => (
-                rgb(0xe5482b).into(),
-                rgba(0xe5482b24).into(),
-                rgb(0x3a140d).into(),
-                rgb(0xfdc9be).into(),
-            ),
-            (ThemeMode::Light, SecretKind::ApiKey | SecretKind::PrivateKey) => (
-                rgb(0xc93b20).into(),
-                rgba(0xc93b201c).into(),
-                rgb(0xc93b20).into(),
-                rgb(0xfaf9f5).into(),
-            ),
-            // Warm Ochre Amber: auth tokens & contextual .env secrets
-            (ThemeMode::Dark, SecretKind::Token | SecretKind::EnvSecret) => (
-                rgb(0xd98a2b).into(),
-                rgba(0xd98a2b22).into(),
-                rgb(0x36220a).into(),
-                rgb(0xfde1b8).into(),
-            ),
-            (ThemeMode::Light, SecretKind::Token | SecretKind::EnvSecret) => (
-                rgb(0xb86d14).into(),
-                rgba(0xb86d141a).into(),
-                rgb(0xb86d14).into(),
-                rgb(0xfaf9f5).into(),
-            ),
-            // Carmine Rose: financial cards/IBANs & government IDs
-            (ThemeMode::Dark, SecretKind::Financial | SecretKind::GovernmentId) => (
-                rgb(0xd94362).into(),
-                rgba(0xd9436224).into(),
-                rgb(0x3a111b).into(),
-                rgb(0xfdc7d3).into(),
-            ),
-            (ThemeMode::Light, SecretKind::Financial | SecretKind::GovernmentId) => (
-                rgb(0xbe2b4c).into(),
-                rgba(0xbe2b4c1a).into(),
-                rgb(0xbe2b4c).into(),
-                rgb(0xfaf9f5).into(),
-            ),
-            // Steel Cobalt: emails & phones
-            (ThemeMode::Dark, SecretKind::Email | SecretKind::Phone) => (
-                rgb(0x3d8bd6).into(),
-                rgba(0x3d8bd622).into(),
-                rgb(0x0f253b).into(),
-                rgb(0xc7e2fc).into(),
-            ),
-            (ThemeMode::Light, SecretKind::Email | SecretKind::Phone) => (
-                rgb(0x1f6bb3).into(),
-                rgba(0x1f6bb31a).into(),
-                rgb(0x1f6bb3).into(),
-                rgb(0xfaf9f5).into(),
-            ),
-            // Deep Jade: IP / MAC network addresses
-            (ThemeMode::Dark, SecretKind::NetworkAddress) => (
-                rgb(0x2e9e6b).into(),
-                rgba(0x2e9e6b22).into(),
-                rgb(0x0d291c).into(),
-                rgb(0xb5edd1).into(),
-            ),
-            (ThemeMode::Light, SecretKind::NetworkAddress) => (
-                rgb(0x1a7f52).into(),
-                rgba(0x1a7f521a).into(),
-                rgb(0x1a7f52).into(),
-                rgb(0xfaf9f5).into(),
-            ),
-            // Terracotta Coral: QR codes (zero violet/magenta)
-            (ThemeMode::Dark, SecretKind::QrCode) => (
-                rgb(0xe05d44).into(),
-                rgba(0xe05d4424).into(),
-                rgb(0x3b1811).into(),
-                rgb(0xfdd2c9).into(),
-            ),
-            (ThemeMode::Light, SecretKind::QrCode) => (
-                rgb(0xc2432b).into(),
-                rgba(0xc2432b1c).into(),
-                rgb(0xc2432b).into(),
-                rgb(0xfaf9f5).into(),
-            ),
-            // Warm Stone: terminal paths, entropy, and manual boxes
+    /// Subtle dark contrast ring behind colored detection borders so outlines read sharply
+    /// over both bright white pages and dark terminals.
+    pub(crate) fn detection_box_shadows(selected: bool) -> Vec<BoxShadow> {
+        if selected {
+            vec![
+                BoxShadow {
+                    color: rgba(0x00000099).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(1.0),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: rgba(0x00000048).into(),
+                    offset: point(px(0.0), px(3.0)),
+                    blur_radius: px(10.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.75),
+                inset: false,
+            }]
+        }
+    }
+
+    /// Returns sharp Geist semantic `(stroke, translucent_fill, chip_bg, chip_border, chip_text)`
+    /// for a [`SecretKind`] using Geist's Dark & Light 10-step color scales.
+    pub(crate) fn kind_colors(&self, kind: SecretKind) -> (Hsla, Hsla, Hsla, Hsla, Hsla) {
+        let (stroke, fill, bg, border, text) = match (self.mode, kind) {
+            // Geist Red — API keys & private keys
+            (ThemeMode::Dark, SecretKind::ApiKey | SecretKind::PrivateKey) => {
+                (0xe5484d, 0xe548_4d24, 0x2a1216, 0x6d252d, 0xff6166)
+            }
+            (ThemeMode::Light, SecretKind::ApiKey | SecretKind::PrivateKey) => {
+                (0xd93036, 0xd930_361a, 0xfff0f0, 0xf5b5b8, 0xc81e24)
+            }
+            // Geist Amber — Auth tokens & .env secrets
+            (ThemeMode::Dark, SecretKind::Token | SecretKind::EnvSecret) => {
+                (0xffb224, 0xffb2_2422, 0x2b1b06, 0x66400a, 0xffb224)
+            }
+            (ThemeMode::Light, SecretKind::Token | SecretKind::EnvSecret) => {
+                (0xd97706, 0xd977_061a, 0xfff8eb, 0xf5ce85, 0xa35300)
+            }
+            // Geist Pink — Financial cards/IBANs & Government IDs
+            (ThemeMode::Dark, SecretKind::Financial | SecretKind::GovernmentId) => {
+                (0xe93d82, 0xe93d_8224, 0x2b101c, 0x692041, 0xf75990)
+            }
+            (ThemeMode::Light, SecretKind::Financial | SecretKind::GovernmentId) => {
+                (0xdb2777, 0xdb27_771a, 0xfff0f6, 0xf4b0cd, 0xbe185d)
+            }
+            // Geist Blue — Emails & phone numbers
+            (ThemeMode::Dark, SecretKind::Email | SecretKind::Phone) => {
+                (0x0091ff, 0x0091_ff24, 0x0a1c36, 0x0f4488, 0x52a8ff)
+            }
+            (ThemeMode::Light, SecretKind::Email | SecretKind::Phone) => {
+                (0x0070f3, 0x0070_f318, 0xedf5ff, 0x99c9ff, 0x005ecc)
+            }
+            // Geist Teal — Network / IP / MAC addresses
+            (ThemeMode::Dark, SecretKind::NetworkAddress) => {
+                (0x0ac7b4, 0x0ac7_b422, 0x092420, 0x14574e, 0x2dd4bf)
+            }
+            (ThemeMode::Light, SecretKind::NetworkAddress) => {
+                (0x0d9488, 0x0d94_8818, 0xeafaf8, 0x8ce0d6, 0x0a6e65)
+            }
+            // Geist Purple — QR codes
+            (ThemeMode::Dark, SecretKind::QrCode) => {
+                (0x9d5bd2, 0x9d5b_d226, 0x1f142b, 0x4e2b6e, 0xbf7af0)
+            }
+            (ThemeMode::Light, SecretKind::QrCode) => {
+                (0x7e22ce, 0x7e22_ce18, 0xf6f0ff, 0xd2b3f7, 0x6b21a8)
+            }
+            // Geist Neutral — Host paths, high entropy, and manual regions
             (
                 ThemeMode::Dark,
                 SecretKind::HostPath | SecretKind::HighEntropy | SecretKind::Manual,
-            ) => (
-                rgb(0x9a968b).into(),
-                rgba(0x9a968b22).into(),
-                rgb(0x272622).into(),
-                rgb(0xe6e3da).into(),
-            ),
+            ) => (0xa1a1a1, 0xffff_ff18, 0x1c1c1c, 0x3a3a3a, 0xe5e5e5),
             (
                 ThemeMode::Light,
                 SecretKind::HostPath | SecretKind::HighEntropy | SecretKind::Manual,
-            ) => (
-                rgb(0x5c5950).into(),
-                rgba(0x5c595018).into(),
-                rgb(0x3d3b35).into(),
-                rgb(0xfaf9f5).into(),
-            ),
-        }
+            ) => (0x525252, 0x0000_0012, 0xf4f4f4, 0xd4d4d4, 0x262626),
+        };
+        (
+            rgb(stroke).into(),
+            rgba(fill).into(),
+            rgb(bg).into(),
+            rgb(border).into(),
+            rgb(text).into(),
+        )
     }
 }

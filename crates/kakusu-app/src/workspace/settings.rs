@@ -1,21 +1,31 @@
-//! Slide-in Settings drawer for workflow toggles, OCR engine, regional packs, padding, and allowlist.
+//! Slide-over monochrome Settings sheet for workflow toggles, OCR engine, regional packs, padding, and allowlist.
 
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, MouseButton, SharedString, SpringAnimation, Window, div,
-    ease_out_quint, prelude::*, px, rgba,
+    Animation, AnimationExt, Context, MouseButton, SpringAnimation, Window, div, ease_out_quint,
+    prelude::*, px,
 };
 use kakusu_core::Region;
 
-use super::{CRISP_SPRING, KakusuWorkspace};
+use super::KakusuWorkspace;
 use crate::config::AppConfig;
 #[cfg(target_os = "macos")]
 use crate::config::OcrEngineKind;
 use crate::icons::{icon, paths as icon_paths};
+use crate::motion::{SPRING_SHEET, render_liquid_toggle, render_rolling_readout};
 use crate::theme::Palette;
 
 impl KakusuWorkspace {
+    fn render_settings_section_label(label: &'static str, pal: &Palette) -> impl IntoElement {
+        div()
+            .text_size(px(10.5))
+            .font_family(Self::monospace_font())
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(pal.text_muted)
+            .child(label)
+    }
+
     fn render_settings_toggle_row(
         id: &'static str,
         title: &'static str,
@@ -25,7 +35,6 @@ impl KakusuWorkspace {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let knob_x = if active { 15.5_f32 } else { 2.5_f32 };
         div()
             .id(id)
             .cursor_pointer()
@@ -33,12 +42,10 @@ impl KakusuWorkspace {
             .flex()
             .items_center()
             .gap_3()
-            .p_2p5()
-            .rounded(px(7.0))
-            .bg(pal.bg_surface)
-            .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
-            .border_1()
-            .border_color(pal.border_subtle)
+            .px_3p5()
+            .py_3()
+            .hover(|s| s.bg(pal.bg_hover))
+            .active(|s| s.bg(pal.bg_active))
             .child(
                 div()
                     .flex()
@@ -61,29 +68,62 @@ impl KakusuWorkspace {
                             .child(subtitle),
                     ),
             )
+            .child(render_liquid_toggle(id, active, pal.blue, pal))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn render_ocr_engine_card(
+        idx: usize,
+        kind: OcrEngineKind,
+        title: &'static str,
+        desc: &'static str,
+        active: bool,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(("ocr-engine-opt", idx))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.handle_set_ocr_engine(kind, window, cx);
+            }))
+            .flex_1()
+            .px_2p5()
+            .py_2()
+            .rounded(px(8.0))
+            .bg(if active { pal.blue_bg } else { pal.bg_surface })
+            .hover(move |s| {
+                if active {
+                    s.bg(pal.blue_bg).border_color(pal.blue)
+                } else {
+                    s.bg(pal.bg_hover).border_color(pal.border_strong)
+                }
+            })
+            .border_1()
+            .border_color(if active {
+                pal.blue_border
+            } else {
+                pal.border_default
+            })
+            .flex()
+            .flex_col()
+            .gap_0p5()
             .child(
                 div()
-                    .relative()
-                    .flex_shrink_0()
-                    .w(px(30.0))
-                    .h(px(17.0))
-                    .rounded_full()
-                    .bg(if active { pal.jade } else { pal.border_strong })
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(2.5))
-                            .w(px(12.0))
-                            .h(px(12.0))
-                            .rounded_full()
-                            .bg(pal.accent_text)
-                            .shadow(pal.thumb_shadows())
-                            .with_spring(
-                                SharedString::from(format!("settings-knob-{id}")),
-                                SpringAnimation::new(CRISP_SPRING).to(knob_x),
-                                |el, x| el.left(px(x)),
-                            ),
-                    ),
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        pal.blue_text
+                    } else {
+                        pal.text_primary
+                    })
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(pal.text_muted)
+                    .child(desc),
             )
     }
 
@@ -93,20 +133,17 @@ impl KakusuWorkspace {
         {
             let options = [
                 (OcrEngineKind::Auto, "Auto", "Vision first"),
-                (OcrEngineKind::AppleVision, "Apple Vision", "Native only"),
+                (OcrEngineKind::AppleVision, "Vision", "Native ANE"),
                 (OcrEngineKind::Ocrs, "ocrs", "Pure Rust"),
             ];
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(pal.text_muted)
-                        .child("OFFLINE OCR ENGINE"),
-                )
+                .child(Self::render_settings_section_label(
+                    "OFFLINE OCR ENGINE",
+                    pal,
+                ))
                 .child(
                     div().flex().items_center().gap_2().children(
                         options
@@ -114,75 +151,47 @@ impl KakusuWorkspace {
                             .enumerate()
                             .map(|(idx, (kind, title, desc))| {
                                 let active = self.config.ocr_engine == kind;
-                                div()
-                                    .id(("ocr-engine-opt", idx))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.handle_set_ocr_engine(kind, window, cx);
-                                    }))
-                                    .flex_1()
-                                    .p_2()
-                                    .rounded(px(6.0))
-                                    .bg(if active {
-                                        pal.accent_fill
-                                    } else {
-                                        pal.bg_surface
-                                    })
-                                    .hover(|s| s.border_color(pal.border_strong))
-                                    .border_1()
-                                    .border_color(if active {
-                                        pal.accent_border
-                                    } else {
-                                        pal.border_subtle
-                                    })
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(if active {
-                                                pal.accent
-                                            } else {
-                                                pal.text_primary
-                                            })
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(pal.text_muted)
-                                            .child(desc),
-                                    )
+                                Self::render_ocr_engine_card(
+                                    idx, kind, title, desc, active, pal, cx,
+                                )
                             }),
                     ),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(pal.text_secondary)
-                        .child("Auto uses offline ocrs if Vision is slow or unavailable."),
+                        .text_color(pal.text_muted)
+                        .child("Auto falls back to offline ocrs if Apple Vision is unavailable."),
                 )
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (self, cx);
             div()
-                .p_2p5()
-                .rounded(px(6.0))
-                .bg(pal.bg_surface)
-                .border_1()
-                .border_color(pal.border_subtle)
-                .text_size(px(11.5))
-                .text_color(pal.text_secondary)
-                .child("Offline OCR: Pure-Rust ocrs (embedded ONNX)")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Self::render_settings_section_label(
+                    "OFFLINE OCR ENGINE",
+                    pal,
+                ))
+                .child(
+                    div()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .bg(pal.bg_surface)
+                        .border_1()
+                        .border_color(pal.border_default)
+                        .text_size(px(11.5))
+                        .text_color(pal.text_secondary)
+                        .child("Pure-Rust ocrs (embedded ONNX models)"),
+                )
         }
     }
 
     fn render_settings_regions(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let packs = [
-            (Region::India, "India", "Aadhaar · PAN · +91"),
+            (Region::India, "India", "Aadhaar · PAN"),
             (Region::Us, "US", "SSN"),
             (Region::Eu, "EU", "VAT IDs"),
         ];
@@ -191,13 +200,10 @@ impl KakusuWorkspace {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.text_muted)
-                    .child("REGIONAL PII PACKS"),
-            )
+            .child(Self::render_settings_section_label(
+                "REGIONAL PII PACKS",
+                pal,
+            ))
             .child(
                 div()
                     .flex()
@@ -216,33 +222,49 @@ impl KakusuWorkspace {
                                         this.handle_toggle_region(region, window, cx);
                                     }))
                                     .flex_1()
-                                    .p_2()
-                                    .rounded(px(6.0))
-                                    .bg(if active {
-                                        pal.accent_fill
-                                    } else {
-                                        pal.bg_surface
+                                    .px_2p5()
+                                    .py_2()
+                                    .rounded(px(8.0))
+                                    .bg(if active { pal.blue_bg } else { pal.bg_surface })
+                                    .hover(move |s| {
+                                        if active {
+                                            s.bg(pal.blue_bg).border_color(pal.blue)
+                                        } else {
+                                            s.bg(pal.bg_hover).border_color(pal.border_strong)
+                                        }
                                     })
-                                    .hover(|s| s.border_color(pal.border_strong))
                                     .border_1()
                                     .border_color(if active {
-                                        pal.accent_border
+                                        pal.blue_border
                                     } else {
-                                        pal.border_subtle
+                                        pal.border_default
                                     })
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(if active {
-                                                pal.accent
-                                            } else {
-                                                pal.text_primary
-                                            })
-                                            .child(name),
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(if active {
+                                                        pal.blue_text
+                                                    } else {
+                                                        pal.text_primary
+                                                    })
+                                                    .child(name),
+                                            )
+                                            .when(active, |el| {
+                                                el.child(icon(
+                                                    icon_paths::CHECK,
+                                                    11.0,
+                                                    pal.blue_text,
+                                                ))
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -256,15 +278,17 @@ impl KakusuWorkspace {
     }
 
     fn render_settings_padding(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let pad_gen = self.padding_generation as usize;
         div()
             .flex()
             .items_center()
             .justify_between()
-            .p_2p5()
-            .rounded(px(6.0))
+            .px_3p5()
+            .py_3()
+            .rounded(px(8.0))
             .bg(pal.bg_surface)
             .border_1()
-            .border_color(pal.border_subtle)
+            .border_color(pal.border_default)
             .child(
                 div()
                     .flex()
@@ -289,10 +313,10 @@ impl KakusuWorkspace {
                     .flex()
                     .items_center()
                     .h(px(28.0))
-                    .rounded(px(5.0))
+                    .rounded(px(6.0))
                     .bg(pal.bg_elevated)
                     .border_1()
-                    .border_color(pal.border_subtle)
+                    .border_color(pal.border_default)
                     .overflow_hidden()
                     .child(
                         div()
@@ -307,22 +331,28 @@ impl KakusuWorkspace {
                             .items_center()
                             .justify_center()
                             .hover(|s| s.bg(pal.bg_hover))
+                            .active(|s| s.bg(pal.bg_active))
                             .child(icon(icon_paths::MINUS, 11.5, pal.text_primary)),
                     )
                     .child(
                         div()
-                            .px_2p5()
+                            .min_w(px(46.0))
+                            .px_2()
                             .h_full()
                             .flex()
                             .items_center()
+                            .justify_center()
                             .border_l_1()
                             .border_r_1()
                             .border_color(pal.border_subtle)
-                            .font_family(Self::monospace_font())
-                            .text_size(px(11.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(pal.text_primary)
-                            .child(format!("{} px", self.config.padding_px)),
+                            .child(render_rolling_readout(
+                                "padding-px",
+                                pad_gen,
+                                format!("{} px", self.config.padding_px),
+                                Self::monospace_font(),
+                                pal.text_primary,
+                                11.5,
+                            )),
                     )
                     .child(
                         div()
@@ -337,6 +367,7 @@ impl KakusuWorkspace {
                             .items_center()
                             .justify_center()
                             .hover(|s| s.bg(pal.bg_hover))
+                            .active(|s| s.bg(pal.bg_active))
                             .child(icon(icon_paths::PLUS, 11.5, pal.text_primary)),
                     ),
             )
@@ -355,13 +386,10 @@ impl KakusuWorkspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(pal.text_muted)
-                            .child("ALLOWLIST (NEVER REDACT)"),
-                    )
+                    .child(Self::render_settings_section_label(
+                        "ALLOWLIST (NEVER REDACT)",
+                        pal,
+                    ))
                     .child(
                         div()
                             .id("reset-allowlist-btn")
@@ -370,7 +398,8 @@ impl KakusuWorkspace {
                                 this.handle_reset_allowlist(window, cx);
                             }))
                             .text_size(px(11.0))
-                            .text_color(pal.accent)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(pal.blue_text)
                             .hover(gpui::Styled::underline)
                             .child("Reset defaults"),
                     ),
@@ -392,15 +421,15 @@ impl KakusuWorkspace {
                             }))
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .max_w(px(280.0))
+                            .gap_1p5()
+                            .max_w(px(290.0))
                             .px_2()
-                            .py_0p5()
-                            .rounded(px(4.0))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
                             .bg(pal.bg_surface)
-                            .hover(|s| s.border_color(pal.accent_border))
+                            .hover(|s| s.bg(pal.bg_hover).border_color(pal.border_strong))
                             .border_1()
-                            .border_color(pal.border_subtle)
+                            .border_color(pal.border_default)
                             .text_size(px(11.0))
                             .font_family(Self::monospace_font())
                             .text_color(pal.text_primary)
@@ -416,17 +445,17 @@ impl KakusuWorkspace {
                             }))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_1p5()
                             .px_2()
-                            .py_0p5()
-                            .rounded(px(4.0))
-                            .bg(pal.jade_bg)
-                            .hover(|s| s.border_color(pal.accent_border))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
+                            .bg(pal.teal_bg)
+                            .hover(|s| s.border_color(pal.red_border))
                             .border_1()
-                            .border_color(pal.jade_border)
+                            .border_color(pal.teal_border)
                             .text_size(px(11.0))
                             .font_family(Self::monospace_font())
-                            .text_color(pal.jade_text)
+                            .text_color(pal.teal_text)
                             .child(format!("*.{dom}"))
                             .child(div().text_color(pal.text_muted).child("×"))
                     })),
@@ -439,7 +468,7 @@ impl KakusuWorkspace {
             .items_center()
             .justify_between()
             .px_5()
-            .py_4()
+            .h(px(52.0))
             .border_b_1()
             .border_color(pal.border_subtle)
             .child(
@@ -447,7 +476,7 @@ impl KakusuWorkspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(14.5))
+                    .text_size(px(14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(pal.text_primary)
                     .child("Settings")
@@ -461,14 +490,15 @@ impl KakusuWorkspace {
                         this.settings_open = false;
                         cx.notify();
                     }))
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .rounded(px(5.0))
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded(px(6.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(pal.bg_hover))
-                    .child(icon(icon_paths::CLOSE, 13.5, pal.text_secondary)),
+                    .active(|s| s.bg(pal.bg_active))
+                    .child(icon(icon_paths::CLOSE, 14.0, pal.text_secondary)),
             )
     }
 
@@ -480,45 +510,63 @@ impl KakusuWorkspace {
             .when(self.config.invalid_file, |this| {
                 this.child(
                     div()
-                        .p_2p5()
-                        .rounded(px(6.0))
-                        .bg(pal.accent_fill)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .bg(pal.red_bg)
                         .border_1()
-                        .border_color(pal.accent_border)
+                        .border_color(pal.red_border)
                         .text_size(px(11.5))
-                        .text_color(pal.accent)
+                        .text_color(pal.red_text)
+                        .child(icon(icon_paths::ALERT, 14.0, pal.red_text))
                         .child(
                             "Could not parse config.toml — changes are temporary until repaired.",
                         ),
                 )
             })
-            .child(Self::render_settings_toggle_row(
-                "set-auto-copy",
-                "Auto-Copy on paste",
-                "Copy clean PNG automatically after scanning",
-                self.config.auto_copy,
-                pal,
-                |this, _, cx| this.handle_toggle_auto_copy(cx),
-                cx,
-            ))
-            .child(Self::render_settings_toggle_row(
-                "set-detect-qr",
-                "Detect QR codes",
-                "Hide 2FA TOTP, Wi-Fi, and auth QR codes",
-                self.config.detect_qr_codes,
-                pal,
-                Self::handle_toggle_detect_qr,
-                cx,
-            ))
-            .child(Self::render_settings_toggle_row(
-                "set-scan-anim",
-                "Scanline animation",
-                "420 ms laser sweep when detections appear",
-                self.config.scan_animation,
-                pal,
-                |this, _, cx| this.handle_toggle_scan_animation(cx),
-                cx,
-            ))
+            .child(Self::render_settings_section_label("WORKFLOW", pal))
+            .child(
+                // Geist "Draw each border once" grouped settings card
+                div()
+                    .rounded(px(8.0))
+                    .bg(pal.bg_surface)
+                    .border_1()
+                    .border_color(pal.border_default)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(Self::render_settings_toggle_row(
+                        "set-auto-copy",
+                        "Auto-Copy on paste",
+                        "Copy clean PNG automatically after scanning",
+                        self.config.auto_copy,
+                        pal,
+                        |this, _, cx| this.handle_toggle_auto_copy(cx),
+                        cx,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(pal.border_subtle))
+                    .child(Self::render_settings_toggle_row(
+                        "set-detect-qr",
+                        "Detect QR codes",
+                        "Hide 2FA TOTP, Wi-Fi, and auth QR codes",
+                        self.config.detect_qr_codes,
+                        pal,
+                        Self::handle_toggle_detect_qr,
+                        cx,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(pal.border_subtle))
+                    .child(Self::render_settings_toggle_row(
+                        "set-scan-anim",
+                        "Scanline animation",
+                        "Optical sweep when detections appear",
+                        self.config.scan_animation,
+                        pal,
+                        |this, _, cx| this.handle_toggle_scan_animation(cx),
+                        cx,
+                    )),
+            )
     }
 
     pub(super) fn render_settings_drawer(
@@ -543,11 +591,11 @@ impl KakusuWorkspace {
                 }),
             )
             .absolute()
-            .top(px(52.0))
+            .top(px(50.0))
             .left_0()
             .right_0()
             .bottom_0()
-            .bg(rgba(0x0000_0048))
+            .bg(pal.backdrop_scrim)
             .flex()
             .justify_end()
             .overflow_hidden()
@@ -557,11 +605,11 @@ impl KakusuWorkspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .w(px(364.0))
+                    .w(px(372.0))
                     .h_full()
                     .bg(pal.bg_chrome)
                     .border_l_1()
-                    .border_color(pal.border_strong)
+                    .border_color(pal.border_default)
                     .shadow(pal.stage_shadows())
                     .flex()
                     .flex_col()
@@ -577,7 +625,7 @@ impl KakusuWorkspace {
                             .py_4()
                             .flex()
                             .flex_col()
-                            .gap_4()
+                            .gap_5()
                             .child(self.render_settings_workflow(pal, cx))
                             .child(self.render_settings_ocr_engine(pal, cx))
                             .child(self.render_settings_regions(pal, cx))
@@ -587,7 +635,7 @@ impl KakusuWorkspace {
                     .child(
                         div()
                             .px_5()
-                            .py_3()
+                            .py_3p5()
                             .border_t_1()
                             .border_color(pal.border_subtle)
                             .flex()
@@ -610,10 +658,13 @@ impl KakusuWorkspace {
                                     .child(cfg_path),
                             ),
                     )
-                    .with_animation(
+                    .with_spring(
                         ("settings-slide", drawer_gen),
-                        Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
-                        |el, delta| el.mr(px((delta - 1.0) * 32.0)).opacity(delta),
+                        SpringAnimation::new(SPRING_SHEET).to(1.0_f32).from(0.0_f32),
+                        |el, delta| {
+                            el.mr(px((delta - 1.0) * 40.0))
+                                .opacity(delta.clamp(0.0, 1.0))
+                        },
                     ),
             )
             .with_animation(

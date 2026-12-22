@@ -13,10 +13,12 @@ mod clipboard;
 mod compare;
 mod config;
 mod desktop;
+mod fonts;
 mod history;
 mod icons;
 #[cfg(target_os = "macos")]
 mod large_alloc;
+mod motion;
 mod theme;
 mod worker;
 mod workspace;
@@ -203,6 +205,7 @@ fn main() {
     });
 
     app.run(move |cx: &mut App| {
+        fonts::register(cx);
         // Initialize system tray, runtime Dock icon, and global hotkey on the main thread.
         let initial_config = AppConfig::load();
         let desktop_sink = signal_queue.clone();
@@ -628,7 +631,7 @@ fn open_fresh_window(action: LaunchAction, cx: &mut App) {
                 title: Some("Kakusu".into()),
                 appears_transparent: cfg!(target_os = "macos"),
                 traffic_light_position: cfg!(target_os = "macos")
-                    .then(|| point(px(16.0), px(18.0))),
+                    .then(|| point(px(16.0), px(17.0))),
             }),
             ..Default::default()
         },
