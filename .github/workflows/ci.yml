@@ -51,7 +51,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build Linux binaries
-        run: cargo build --locked -p kakusu-cli -p kakusu-app
+        run: cargo build --locked -p ashfade-cli -p ashfade-app
       - name: Test workspace and redaction invariants
         env:
           PROPTEST_CASES: "1024"
@@ -88,7 +88,7 @@ jobs:
       - name: Verify single GPUI version in app graph
         run: |
           set -euo pipefail
-          count=$(cargo tree --locked -p kakusu-app -i gpui 2>/dev/null | grep -c '^gpui v' || true)
+          count=$(cargo tree --locked -p ashfade-app -i gpui 2>/dev/null | grep -c '^gpui v' || true)
           echo "gpui copies resolved: $count"
           test "$count" -eq 1
       - name: cargo-deny (bans all networking crates)
@@ -123,8 +123,8 @@ jobs:
       - name: Clippy (macOS, precompiled Metal shaders)
         if: runner.os == 'macOS'
         run: |
-          cargo clippy --locked --workspace --exclude kakusu-app --all-targets -- -D warnings
-          cargo clippy --locked -p kakusu-app --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked --workspace --exclude ashfade-app --all-targets -- -D warnings
+          cargo clippy --locked -p ashfade-app --no-default-features --all-targets -- -D warnings
       - name: Parse Windows installer without running it
         if: runner.os == 'Windows'
         shell: pwsh
@@ -137,14 +137,14 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build CLI & core
-        run: cargo build --locked -p kakusu-cli -p kakusu-core -p kakusu-ocr
+        run: cargo build --locked -p ashfade-cli -p ashfade-core -p ashfade-ocr
       - name: Build GPUI app
-        run: cargo build --locked -p kakusu-app ${{ matrix.extra_args }}
+        run: cargo build --locked -p ashfade-app ${{ matrix.extra_args }}
       - name: Test core, both available OCR backends, CLI and packaging
-        run: cargo test --locked --workspace --exclude kakusu-app --no-fail-fast -- --nocapture
+        run: cargo test --locked --workspace --exclude ashfade-app --no-fail-fast -- --nocapture
       - name: Test desktop integration
-        run: cargo test --locked -p kakusu-app ${{ matrix.extra_args }}
+        run: cargo test --locked -p ashfade-app ${{ matrix.extra_args }}
       - name: Evaluate native Windows OCR against the pixel corpus
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
         continue-on-error: true
-        run: cargo test --locked -p kakusu-ocr --test coverage native_windows_coverage -- --ignored --nocapture
+        run: cargo test --locked -p ashfade-ocr --test coverage native_windows_coverage -- --ignored --nocapture

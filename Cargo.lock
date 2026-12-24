@@ -331,6 +331,83 @@ dependencies = [
 ]
 
 [[package]]
+name = "ashfade-app"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "ashfade-core",
+ "ashfade-ocr",
+ "clap",
+ "global-hotkey",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+ "windows-sys 0.61.2",
+ "xcap",
+]
+
+[[package]]
+name = "ashfade-cli"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "ashfade-core",
+ "ashfade-ocr",
+ "clap",
+ "image",
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ashfade-core"
+version = "0.7.0"
+dependencies = [
+ "aho-corasick",
+ "criterion",
+ "image",
+ "insta",
+ "proptest",
+ "qrcode",
+ "regex",
+ "rqrr",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ashfade-ocr"
+version = "0.7.0"
+dependencies = [
+ "ashfade-core",
+ "image",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "ocrs",
+ "rten",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "ashpd"
 version = "0.13.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3209,83 +3286,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "kakusu-app"
-version = "0.6.0"
-dependencies = [
- "anyhow",
- "arboard",
- "clap",
- "global-hotkey",
- "gpui",
- "gpui_platform",
- "image",
- "kakusu-core",
- "kakusu-ocr",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "serde",
- "toml 1.2.3+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
- "windows-sys 0.61.2",
- "xcap",
-]
-
-[[package]]
-name = "kakusu-cli"
-version = "0.6.0"
-dependencies = [
- "anyhow",
- "arboard",
- "clap",
- "image",
- "kakusu-core",
- "kakusu-ocr",
- "serde",
- "serde_json",
- "toml 1.2.3+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "kakusu-core"
-version = "0.6.0"
-dependencies = [
- "aho-corasick",
- "criterion",
- "image",
- "insta",
- "proptest",
- "qrcode",
- "regex",
- "rqrr",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "kakusu-ocr"
-version = "0.6.0"
-dependencies = [
- "image",
- "kakusu-core",
- "objc2 0.6.5",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "ocrs",
- "rten",
- "thiserror 2.0.21",
- "tracing",
- "windows 0.62.2",
 ]
 
 [[package]]
@@ -7567,7 +7567,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "hex",

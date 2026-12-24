@@ -1,25 +1,25 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/kakusu-core",
-    "crates/kakusu-ocr",
-    "crates/kakusu-cli",
-    "crates/kakusu-app",
+    "crates/ashfade-core",
+    "crates/ashfade-ocr",
+    "crates/ashfade-cli",
+    "crates/ashfade-app",
     "xtask",
 ]
 default-members = [
-    "crates/kakusu-core",
-    "crates/kakusu-ocr",
-    "crates/kakusu-cli",
-    "crates/kakusu-app",
+    "crates/ashfade-core",
+    "crates/ashfade-ocr",
+    "crates/ashfade-cli",
+    "crates/ashfade-app",
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/7Eshaan/Kakusu"
+repository = "https://github.com/7Eshaan/AshFade"
 authors = ["Eshaan"]
 publish = false
 
@@ -44,8 +44,8 @@ cast_sign_loss = "allow"
 
 [workspace.dependencies]
 # Internal crates
-kakusu-core = { path = "crates/kakusu-core" }
-kakusu-ocr = { path = "crates/kakusu-ocr" }
+ashfade-core = { path = "crates/ashfade-core" }
+ashfade-ocr = { path = "crates/ashfade-ocr" }
 
 # UI (pinned together in lockstep; pre-1.0)
 gpui = "=0.3.0"

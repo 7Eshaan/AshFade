@@ -4,9 +4,9 @@ set -eu
 sandbox="$(mktemp -d)"
 trap 'rm -rf "$sandbox"' EXIT
 export HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data"
-export KAKUSU_VERSION=v0.0.0-test KAKUSU_INSTALL_DIR="$sandbox/test bin"
+export ASHFADE_VERSION=v0.0.0-test ASHFADE_INSTALL_DIR="$sandbox/test bin"
 export RELEASE="$sandbox/release" PATH="$sandbox/shims:$PATH"
-stage="kakusu-$KAKUSU_VERSION-x86_64-unknown-linux-gnu"
+stage="ashfade-$ASHFADE_VERSION-x86_64-unknown-linux-gnu"
 mkdir -p "$sandbox/shims" "$RELEASE/$stage"
 cat > "$sandbox/shims/uname" <<'EOF'
 #!/bin/sh
@@ -23,17 +23,17 @@ test "$3" = -o
 cp "$RELEASE/${2##*/}" "$4"
 EOF
 chmod +x "$sandbox/shims/"*
-echo cli > "$RELEASE/$stage/kakusu"
-echo desktop > "$RELEASE/$stage/kakusu-app"
+echo cli > "$RELEASE/$stage/ashfade"
+echo desktop > "$RELEASE/$stage/ashfade-app"
 tar -C "$RELEASE" -czf "$RELEASE/$stage.tar.gz" "$stage"
 (cd "$RELEASE" && shasum -a 256 "$stage.tar.gz" > SHA256SUMS.txt)
 sh install.sh
-test -x "$KAKUSU_INSTALL_DIR/kakusu"
-test -x "$KAKUSU_INSTALL_DIR/kakusu-app"
-grep -F "Exec=\"$KAKUSU_INSTALL_DIR/kakusu-app\"" "$XDG_DATA_HOME/applications/kakusu.desktop"
+test -x "$ASHFADE_INSTALL_DIR/ashfade"
+test -x "$ASHFADE_INSTALL_DIR/ashfade-app"
+grep -F "Exec=\"$ASHFADE_INSTALL_DIR/ashfade-app\"" "$XDG_DATA_HOME/applications/ashfade.desktop"
 # A bad update must fail before touching the installed executables.
-echo existing > "$KAKUSU_INSTALL_DIR/kakusu"
+echo existing > "$ASHFADE_INSTALL_DIR/ashfade"
 echo corrupt >> "$RELEASE/$stage.tar.gz"
 if sh install.sh > "$sandbox/log" 2>&1; then exit 1; fi
 grep -F "SHA-256 verification failed" "$sandbox/log"
-grep -x existing "$KAKUSU_INSTALL_DIR/kakusu"
+grep -x existing "$ASHFADE_INSTALL_DIR/ashfade"

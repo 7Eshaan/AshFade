@@ -1,13 +1,15 @@
 <div align="center">
 
-<img src="assets/icon.png" width="84" height="84" alt="Kakusu" />
+<img src="assets/icon.png" width="84" height="84" alt="AshFade" />
 
-# Kakusu
+# AshFade
+
+*Formerly **Kakusu** — see [CHANGELOG.md](CHANGELOG.md) for v0.7.0 migration notes.*
 
 **100% offline screenshot secret redactor — auto-detects keys, tokens, PII, and QR codes, destroys their pixels irreversibly, and copies the clean PNG back to your clipboard.**
 
-[![CI](https://github.com/7Eshaan/Kakusu/actions/workflows/ci.yml/badge.svg)](https://github.com/7Eshaan/Kakusu/actions/workflows/ci.yml)
-[![Release](https://github.com/7Eshaan/Kakusu/actions/workflows/release.yml/badge.svg)](https://github.com/7Eshaan/Kakusu/releases)
+[![CI](https://github.com/7Eshaan/AshFade/actions/workflows/ci.yml/badge.svg)](https://github.com/7Eshaan/AshFade/actions/workflows/ci.yml)
+[![Release](https://github.com/7Eshaan/AshFade/actions/workflows/release.yml/badge.svg)](https://github.com/7Eshaan/AshFade/releases)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3b82f6.svg)](#license)
 [![Offline](https://img.shields.io/badge/network%20crates-0%20(CI%20enforced)-10b981.svg)](#privacy-model-verify-its-offline)
 [![Size](https://img.shields.io/badge/models%20embedded-18.3%20MiB%20CLI%20%7C%2024.4%20MiB%20App-0ea5e9.svg)](#benchmarks)
@@ -18,11 +20,15 @@
 
 <br />
 
-<img src="assets/demo/demo.gif" alt="Kakusu scanning a leaked .env terminal offline, switching between Blur, Pixelate, Solid, and Label styles, dragging the Before/After split slider, and copying the clean PNG" width="100%" />
+<img src="assets/demo/demo.gif" alt="AshFade scanning a leaked .env terminal offline, switching between Blur, Pixelate, Solid, and Label styles, dragging the Before/After split slider, and copying the clean PNG" width="100%" />
 
 </div>
 
 ---
+
+## What’s new in v0.7.0
+
+- **Renamed from Kakusu to AshFade.** CLI is now `ashfade` (`ashfade check`), desktop app is `ashfade-app` / `AshFade.app` (`dev.ashfade.app`), configuration lives at `~/.config/ashfade/config.toml` / `.ashfade.toml`, and installer environment variables are `ASHFADE_VERSION` / `ASHFADE_INSTALL_DIR`.
 
 ## What’s new in v0.6.0
 
@@ -35,7 +41,7 @@
 
 ## Real-World Examples
 
-Every output below was produced directly by the offline `kakusu` binary (using clearly fake test credentials).
+Every output below was produced directly by the offline `ashfade` binary (using clearly fake test credentials).
 
 ### 1. Terminal & `.env` Secrets (Values Hidden, Keys & `127.0.0.1` Preserved)
 <img src="assets/demo/hero_before_after.png" alt="Terminal .env before and after irreversible Blur redaction in 128 ms" width="100%" />
@@ -48,12 +54,12 @@ Every output below was produced directly by the offline `kakusu` binary (using c
 
 ---
 
-## Why Kakusu?
+## Why AshFade?
 
 - **Provably offline**: Zero network crates in `Cargo.lock` (enforced by [`deny.toml`](deny.toml) in CI), pure-Rust [`ocrs`](https://github.com/robertknight/ocrs) + `rten` neural OCR models embedded inside the binary (SHA-256 pinned, zero runtime downloads), plus native on-device **Apple Vision** (Apple Neural Engine) on macOS — zero telemetry, zero temp files.
-- **Provably irreversible**: Plain blur and fine pixelation can be inverted by deconvolution / Depix-style attacks. Kakusu **destroys** the original pixels by synthesizing replacements strictly from surrounding outside border pixels before applying visual styling, then outputs a freshly encoded metadata-free PNG.
+- **Provably irreversible**: Plain blur and fine pixelation can be inverted by deconvolution / Depix-style attacks. AshFade **destroys** the original pixels by synthesizing replacements strictly from surrounding outside border pixels before applying visual styling, then outputs a freshly encoded metadata-free PNG.
 - **Native desktop app** built with Rust and [GPUI 0.3](https://gpui.rs). Both offline models ship with the app and CLI. See [benchmarks](#benchmarks) for detection times and binary sizes.
-- **Built for real developer workflows**: Keyboard-first (`Cmd/Ctrl+V` → `Enter` / `Shift+Enter` Copy & Hide), **Auto-Watch** tray mode (*"Screenshot like normal. Kakusu already cleaned it."*), multi-monitor crosshair capture (`⌘⇧6` / `Ctrl+Shift+6`), draggable Before/After split slider (`B`), Quiet-at-Rest Hover-Spotlight overlays (`H` to toggle), 1-click **Try sample**, and **`kakusu check`** to lint repo screenshots in CI / pre-commit.
+- **Built for real developer workflows**: Keyboard-first (`Cmd/Ctrl+V` → `Enter` / `Shift+Enter` Copy & Hide), **Auto-Watch** tray mode (*"Screenshot like normal. AshFade already cleaned it."*), multi-monitor crosshair capture (`⌘⇧6` / `Ctrl+Shift+6`), draggable Before/After split slider (`B`), Quiet-at-Rest Hover-Spotlight overlays (`H` to toggle), 1-click **Try sample**, and **`ashfade check`** to lint repo screenshots in CI / pre-commit.
 
 ---
 
@@ -64,62 +70,62 @@ Every output below was produced directly by the offline `kakusu` binary (using c
 **macOS (Apple Silicon & Intel) and Linux (x86_64):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/7Eshaan/AshFade/main/install.sh | sh
 ```
 
-- On macOS, installs the `kakusu` CLI to `~/.local/bin` and **`Kakusu.app`** (with custom icon) into `/Applications/Kakusu.app`.
-- On Linux, installs `kakusu` and `kakusu-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases). Set `KAKUSU_VERSION=v0.6.0` to pin a specific tag.
+- On macOS, installs the `ashfade` CLI to `~/.local/bin` and **`AshFade.app`** (with custom icon) into `/Applications/AshFade.app`.
+- On Linux, installs `ashfade` and `ashfade-app` to `~/.local/bin` plus a desktop launcher entry.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/AshFade/releases). Set `ASHFADE_VERSION=v0.7.0` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
 ```powershell
-irm https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/7Eshaan/AshFade/main/install.ps1 | iex
 ```
 
 ### Direct downloads (`.dmg`, `.exe`, and archives)
 
-Download pre-built desktop apps and CLI archives (with OCR models embedded) directly from [GitHub Releases](https://github.com/7Eshaan/Kakusu/releases) and verify against `SHA256SUMS.txt`:
+Download pre-built desktop apps and CLI archives (with OCR models embedded) directly from [GitHub Releases](https://github.com/7Eshaan/AshFade/releases) and verify against `SHA256SUMS.txt`:
 
-- **macOS**: `Kakusu-<version>-aarch64-apple-darwin.dmg` (Apple Silicon) or `x86_64-apple-darwin.dmg` (Intel) — open and drag `Kakusu.app` to `Applications`
-- **Windows**: `Kakusu-<version>-x86_64-pc-windows-msvc.exe` (standalone desktop app) or `.zip` (desktop app + `kakusu.exe` CLI)
-- **Linux**: `kakusu-<version>-x86_64-unknown-linux-gnu.tar.gz` (`kakusu` + `kakusu-app`)
+- **macOS**: `AshFade-<version>-aarch64-apple-darwin.dmg` (Apple Silicon) or `x86_64-apple-darwin.dmg` (Intel) — open and drag `AshFade.app` to `Applications`
+- **Windows**: `AshFade-<version>-x86_64-pc-windows-msvc.exe` (standalone desktop app) or `.zip` (desktop app + `ashfade.exe` CLI)
+- **Linux**: `ashfade-<version>-x86_64-unknown-linux-gnu.tar.gz` (`ashfade` + `ashfade-app`)
 
 ### Build from source (Rust 1.100.1+)
 
 ```sh
-git clone https://github.com/7Eshaan/Kakusu.git
-cd Kakusu
+git clone https://github.com/7Eshaan/AshFade.git
+cd AshFade
 
 # Download the pinned OCR models once and verify their SHA-256 checksums
 cargo xtask fetch-models
 
-# Run the GPUI desktop app (or build a native macOS Kakusu.app bundle)
-cargo run --release -p kakusu-app
-cargo xtask bundle-macos --release && open target/Kakusu.app
+# Run the GPUI desktop app (or build a native macOS AshFade.app bundle)
+cargo run --release -p ashfade-app
+cargo xtask bundle-macos --release && open target/AshFade.app
 
 # Or install the CLI binary
-cargo install --path crates/kakusu-cli --locked
+cargo install --path crates/ashfade-cli --locked
 ```
 
-> **macOS note:** `kakusu-app` enables `runtime-shaders` by default so you can build with just Xcode Command Line Tools (no full Xcode.app required). If you have full Xcode installed and want precompiled Metal shaders, pass `--no-default-features`.
+> **macOS note:** `ashfade-app` enables `runtime-shaders` by default so you can build with just Xcode Command Line Tools (no full Xcode.app required). If you have full Xcode installed and want precompiled Metal shaders, pass `--no-default-features`.
 
 ---
 
 ## Usage
 
-### Desktop App (`kakusu-app`)
+### Desktop App (`ashfade-app`)
 
 ```sh
-kakusu-app                  # Launch empty drop target
-kakusu-app --paste          # Immediately paste & scan clipboard on launch
-kakusu-app screenshot.png   # Open and scan a file directly
+ashfade-app                  # Launch empty drop target
+ashfade-app --paste          # Immediately paste & scan clipboard on launch
+ashfade-app screenshot.png   # Open and scan a file directly
 ```
 
 | Shortcut | Action |
 |---|---|
 | `⌘V` / `Ctrl+V` | Paste screenshot from clipboard (or drag & drop PNG/JPEG/WebP anywhere) |
-| `Enter` / `Shift+Enter` | Irreversibly redact & copy clean, metadata-free PNG to clipboard (`Shift+Enter` copies & hides Kakusu immediately) |
+| `Enter` / `Shift+Enter` | Irreversibly redact & copy clean, metadata-free PNG to clipboard (`Shift+Enter` copies & hides AshFade immediately) |
 | `1` / `2` / `3` / `4` | Switch redaction style (`Blur` / `Pixelate` / `Solid` / `Label`) |
 | `Space` | Toggle Before (original) / After (redacted) |
 | `B` | Toggle Split. Click to glide or drag the spring-curved divider to compare Before and After. |
@@ -138,13 +144,13 @@ kakusu-app screenshot.png   # Open and scan a file directly
 | `⌘+` / `⌘-` / `⌘0` | Zoom in / out / fit (`Cmd/Ctrl + Scroll` to zoom, scroll or middle-drag to pan) |
 | `⌘,` / `Ctrl+,` | Open in-app Settings drawer (Auto-Copy, QR toggle, OCR engine, Regional PII packs, padding, Allowlist) |
 | `Esc` | Close Settings, cancel a drag, or finish review and fit the image. Outside review, clear the image, then press again to hide the window. |
-| `⌘Q` / `Ctrl+Q` | Quit Kakusu |
+| `⌘Q` / `Ctrl+Q` | Quit AshFade |
 
-**Guided review** works in Original and Redacted and stays hidden until invoked. Press `J` to start. Use `Space` to compare the selected region before deciding whether to hide it. **Hide all matches** is available when a finding maps to one recognized value. It searches the current OCR text for that exact sequence, including inside longer strings. Different casing or OCR mistakes can leave copies unmatched. Your edits stay with this image through rescans. If Kakusu can’t confidently match a skipped finding after new OCR, it hides that finding again.
+**Guided review** works in Original and Redacted and stays hidden until invoked. Press `J` to start. Use `Space` to compare the selected region before deciding whether to hide it. **Hide all matches** is available when a finding maps to one recognized value. It searches the current OCR text for that exact sequence, including inside longer strings. Different casing or OCR mistakes can leave copies unmatched. Your edits stay with this image through rescans. If AshFade can’t confidently match a skipped finding after new OCR, it hides that finding again.
 
-**Check PNG** (`V`) scans the rendered export in memory with your current settings. Use `J` and `K` to inspect possible matches and skipped regions. Press `X` to hide a region. After you resolve the last item, Kakusu prompts you to press `V` to check again. This optional check never copies or saves the image. OCR can miss the same text twice, so inspect the full preview before sharing.
+**Check PNG** (`V`) scans the rendered export in memory with your current settings. Use `J` and `K` to inspect possible matches and skipped regions. Press `X` to hide a region. After you resolve the last item, AshFade prompts you to press `V` to check again. This optional check never copies or saves the image. OCR can miss the same text twice, so inspect the full preview before sharing.
 
-**Auto-Watch** is opt-in from the header or tray. It ignores the clipboard contents present when you enable it. When a new clipboard image contains findings, Kakusu tries to replace it with a redacted image. The green checkmark signals a completed copy.
+**Auto-Watch** is opt-in from the header or tray. It ignores the clipboard contents present when you enable it. When a new clipboard image contains findings, AshFade tries to replace it with a redacted image. The green checkmark signals a completed copy.
 
 **Auto-Copy on paste** applies only to pasted images. Both automatic modes recheck the clipboard and active settings before writing. Another app can still change the clipboard between the final check and the write. If you edit the image while a copy is being prepared, press `Enter` again to copy the latest version.
 
@@ -152,56 +158,56 @@ kakusu-app screenshot.png   # Open and scan a file directly
 
 **Right-click a text finding** to choose **Skip once** for this image. For a single recognized value, **Always allow** saves that value in plain text in your local `config.toml` and leaves it visible in future scans. You can remove saved exceptions in Settings.
 
-### CLI (`kakusu`)
+### CLI (`ashfade`)
 
 ```sh
 # Redact a screenshot (default style: Blur, default preset: Balanced)
-kakusu in.png -o out.png
+ashfade in.png -o out.png
 
 # Use native macOS Apple Vision (Neural Engine) from the CLI
-kakusu in.png -o out.png --engine vision
+ashfade in.png -o out.png --engine vision
 
 # Redact straight from clipboard back to clipboard (great for Raycast / shortcuts / aliases)
-kakusu --clipboard
-kakusu --clipboard --style label
+ashfade --clipboard
+ashfade --clipboard --style label
 
 # Batch-redact an entire directory of screenshots recursively
-kakusu docs/ -o docs-clean/ --style blur
+ashfade docs/ -o docs-clean/ --style blur
 
 # Use Label chips for docs/tutorials, or Paranoid preset (includes entropy fallback)
-kakusu in.png -o out.png --style label --preset paranoid --region india --region us
+ashfade in.png -o out.png --style label --preset paranoid --region india --region us
 
 # Print a JSON detection report without modifying the image
-kakusu --json in.png
+ashfade --json in.png
 
 # Unix pipe mode (stdin -> stdout clean PNG)
-cat in.png | kakusu - -o - --style pixelate > out.png
+cat in.png | ashfade - -o - --style pixelate > out.png
 ```
 
-Use a separate batch output directory. Kakusu skips an existing output folder nested inside the input and rejects conflicting output paths before writing.
+Use a separate batch output directory. AshFade skips an existing output folder nested inside the input and rejects conflicting output paths before writing.
 
-### Lint Repo Screenshots in CI / Pre-Commit (`kakusu check`)
+### Lint Repo Screenshots in CI / Pre-Commit (`ashfade check`)
 
 Prevent accidental secret leaks in `docs/`, READMEs, and PRs — exits with code **`1`** if any secret is detected:
 
 ```sh
-kakusu check docs/ assets/
-kakusu check --json docs/
+ashfade check docs/ assets/
+ashfade check --json docs/
 ```
 
 Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml)):
 
 ```yaml
 repos:
-  - repo: https://github.com/7Eshaan/Kakusu
-    rev: v0.6.0
+  - repo: https://github.com/7Eshaan/AshFade
+    rev: v0.7.0
     hooks:
-      - id: kakusu-check
+      - id: ashfade-check
 ```
 
-### Custom Rules & Per-Project Profiles (`.kakusu.toml`)
+### Custom Rules & Per-Project Profiles (`.ashfade.toml`)
 
-The CLI loads `.kakusu.toml` from the directory where you run `kakusu` or `kakusu check`. The desktop app uses `~/.config/kakusu/config.toml` on macOS and Linux and `%APPDATA%\kakusu\config.toml` on Windows.
+The CLI loads `.ashfade.toml` from the directory where you run `ashfade` or `ashfade check`. The desktop app uses `~/.config/ashfade/config.toml` on macOS and Linux and `%APPDATA%\ashfade\config.toml` on Windows.
 
 ```toml
 preset = "balanced"
@@ -224,11 +230,11 @@ capture_group = 1
 
 ## What It Detects
 
-The CLI and desktop app share detection and localization code. Use the same OCR engine and settings to compare results. File redaction and `kakusu check` default to `ocrs` for cross-OS determinism. The CLI rejects invalid custom patterns or missing capture groups with exit code `2`. The desktop app skips the broken rule and runs the remaining detectors.
+The CLI and desktop app share detection and localization code. Use the same OCR engine and settings to compare results. File redaction and `ashfade check` default to `ocrs` for cross-OS determinism. The CLI rejects invalid custom patterns or missing capture groups with exit code `2`. The desktop app skips the broken rule and runs the remaining detectors.
 
 On macOS, **Auto** gives Apple Vision up to 2 seconds to recognize an image and automatically falls back to offline `ocrs` if Vision is slow or unavailable. Choosing **Apple Vision** in Settings or `--engine vision` in the CLI requires Vision (5-second warm budget, with a 30-second first-run budget for Apple Neural Engine compilation).
 
-On small images (up to 512,000 pixels), a short credential can indicate that other keys were cut off. In that case Kakusu cross-checks Vision’s results with one pass of the embedded OCR engine. This can add scan time. The check runs offline within the same timeout and keeps Vision’s original findings.
+On small images (up to 512,000 pixels), a short credential can indicate that other keys were cut off. In that case AshFade cross-checks Vision’s results with one pass of the embedded OCR engine. This can add scan time. The check runs offline within the same timeout and keeps Vision’s original findings.
 
 | Category | Examples | Presets |
 |---|---|---|
@@ -241,13 +247,13 @@ On small images (up to 512,000 pixels), a short credential can indicate that oth
 | **Entropy fallback** | High-entropy unknown tokens (Shannon entropy + length + mixed charset heuristics) | `Paranoid` |
 | **Allowlist (never redacted)** | `127.0.0.1`, `0.0.0.0`, `::1`, `localhost`, `example.com/org/net` + custom user tokens/domains (`--allow`, `--allow-domain`) | All |
 
-Kakusu checks for wrapped credentials, including known token prefixes split across lines. Both OCR engines adjust very low contrast before recognition. Embedded OCR can retry uncertain words using a small enlarged crop.
+AshFade checks for wrapped credentials, including known token prefixes split across lines. Both OCR engines adjust very low contrast before recognition. Embedded OCR can retry uncertain words using a small enlarged crop.
 
 ---
 
 ## Privacy Model (Verify It's Offline)
 
-Kakusu processes screenshots locally. You can inspect its dependencies and check for open network sockets while it runs.
+AshFade processes screenshots locally. You can inspect its dependencies and check for open network sockets while it runs.
 
 1. **Supply-chain CI gate**: [`deny.toml`](deny.toml) bans `reqwest`, `hyper`, `ureq`, `curl`, `isahc`, `surf`, `rustls`, `openssl`, `native-tls`, `tungstenite`, `quinn`, `axum`, `actix-web`, etc. across the entire workspace lockfile. Run `cargo deny check`.
 2. **Dependency cooldown**: [`.cargo/config.toml`](.cargo/config.toml) enables Rust 1.100's `global-min-publish-age = "7 days"` to mitigate rapid supply-chain attacks.
@@ -255,11 +261,11 @@ Kakusu processes screenshots locally. You can inspect its dependencies and check
 4. **Zero network sockets at runtime**:
    ```sh
    # macOS / Linux: confirm 0 open TCP/UDP sockets while running
-   lsof -nP -i -a -p "$(pgrep kakusu-app)"
+   lsof -nP -i -a -p "$(pgrep ashfade-app)"
    # Linux syscall audit:
-   strace -e trace=network kakusu in.png -o out.png
+   strace -e trace=network ashfade in.png -o out.png
    ```
-5. **Local processing and clean exports.** Kakusu keeps screenshots in memory unless you save an image. Preferences and permanent exceptions are stored locally. OCR debug logs omit recognized words. Exported PNGs contain only the header, image data and end marker.
+5. **Local processing and clean exports.** AshFade keeps screenshots in memory unless you save an image. Preferences and permanent exceptions are stored locally. OCR debug logs omit recognized words. Exported PNGs contain only the header, image data and end marker.
 
 ---
 
@@ -267,14 +273,14 @@ Kakusu processes screenshots locally. You can inspect its dependencies and check
 
 Traditional screenshot blur and pixelation apply a filter directly over the original text pixels, leaving enough spatial signal for deconvolution and [Depix](https://github.com/spipm/Depix)-style dictionary attacks to recover secrets.
 
-Kakusu **never samples interior secret pixels** when rendering a redacted region:
+AshFade **never samples interior secret pixels** when rendering a redacted region:
 
 1. Sample the outside border of each box, skipping pixels inside **every enabled box**, including manual and QR regions. Use a neutral color if no safe pixels are available.
 2. Synthesize a replacement from the safe colors and pixel coordinates.
 3. Apply cosmetic frosted blur, coarse mosaic cells, adaptive solid bar, or color-coded category label chips on top.
 4. Encode a fresh metadata-free PNG.
 
-[Property tests](crates/kakusu-core/src/redact.rs) change the pixels inside adjacent, overlapping and nested boxes and check that the output stays identical across all four styles. They also verify that pixels outside those boxes stay unchanged. **Review the preview before sharing.** A missed or disabled finding can still be visible.
+[Property tests](crates/ashfade-core/src/redact.rs) change the pixels inside adjacent, overlapping and nested boxes and check that the output stays identical across all four styles. They also verify that pixels outside those boxes stay unchanged. **Review the preview before sharing.** A missed or disabled finding can still be visible.
 
 ---
 
@@ -284,7 +290,7 @@ Measured on Apple Silicon (`aarch64-apple-darwin`) with Rust 1.100.1 and the rel
 
 ### Detection and coverage
 
-The [pixel coverage suite](crates/kakusu-ocr/tests/coverage.rs) checks 17 synthetic screenshots. A sensitive region passes only when redaction boxes cover every labeled pixel. Both engines left all 29 marked safe areas visible.
+The [pixel coverage suite](crates/ashfade-ocr/tests/coverage.rs) checks 17 synthetic screenshots. A sensitive region passes only when redaction boxes cover every labeled pixel. Both engines left all 29 marked safe areas visible.
 
 | OCR engine | Regions covered | Unmatched boxes | Warm p50 | Warm p95 |
 |---|---:|---:|---:|---:|
@@ -297,7 +303,7 @@ Both engines also covered all five sensitive regions in a separate 4K terminal i
 
 ### Component timings
 
-The [Criterion benchmarks](crates/kakusu-core/benches/pipeline.rs) compare the [pre-optimization build](https://github.com/7Eshaan/Kakusu/commit/c02385ba30f72509d81415658b9b9b668099ae73) with the code in v0.5.1 on the same Mac. Each measurement used 30 samples. The rendering tests use five boxes on a 1080p image. The QR test searches a textured 1080p background in both polarities.
+The [Criterion benchmarks](crates/ashfade-core/benches/pipeline.rs) compare the [pre-optimization build](https://github.com/7Eshaan/AshFade/commit/c02385ba30f72509d81415658b9b9b668099ae73) with the code in v0.5.1 on the same Mac. Each measurement used 30 samples. The rendering tests use five boxes on a 1080p image. The QR test searches a textured 1080p background in both polarities.
 
 | Operation | Before | v0.5.1 | Change in time |
 |---|---:|---:|---:|
@@ -323,8 +329,8 @@ The v0.5.1 release CLI measured **18.3 MiB** and the desktop app **24.4 MiB** (v
 After fetching the models, run the coverage suite and component benchmarks separately.
 
 ```sh
-cargo test --locked --release -p kakusu-ocr --test coverage -- --test-threads=1 --nocapture
-cargo bench --locked -p kakusu-core --bench pipeline -- --sample-size 30 --warm-up-time 0.5 --measurement-time 1.5
+cargo test --locked --release -p ashfade-ocr --test coverage -- --test-threads=1 --nocapture
+cargo bench --locked -p ashfade-core --bench pipeline -- --sample-size 30 --warm-up-time 0.5 --measurement-time 1.5
 ```
 
 </details>
@@ -334,17 +340,17 @@ cargo bench --locked -p kakusu-core --bench pipeline -- --sample-size 30 --warm-
 ## Architecture
 
 ```text
-Kakusu/
+AshFade/
 ├─ crates/
-│  ├─ kakusu-core/      # #![forbid(unsafe_code)], pure logic, zero I/O
+│  ├─ ashfade-core/     # #![forbid(unsafe_code)], pure logic, zero I/O
 │  │   ├─ ocr.rs        #   OcrBackend trait, BBox, Word (with char_boxes), TextLine
 │  │   ├─ detect/       #   known, context, session, pii, identity, qr, checksums, regional/{india,us,eu}, entropy, custom, allowlist
 │  │   ├─ locate.rs     #   DocumentIndex: sub-word / cross-word / multi-line span -> BBox
 │  │   ├─ redact.rs     #   irreversible Blur / Pixelate / Solid / Label + clean PNG + proptest
 │  │   └─ pipeline.rs   #   OcrBackend -> Detectors -> Allowlist -> Locator -> Redactor
-│  ├─ kakusu-ocr/       # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX) + macOS AppleVisionBackend (direct CGImage)
-│  ├─ kakusu-cli/       # `kakusu` binary (redact, batch, --clipboard, --json, pipes, `kakusu check`, .kakusu.toml)
-│  └─ kakusu-app/       # GPUI 0.3 desktop app (Geist UI & fonts, curved split slider, manual drag, review, tray, hotkey, capture)
+│  ├─ ashfade-ocr/      # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX) + macOS AppleVisionBackend (direct CGImage)
+│  ├─ ashfade-cli/      # `ashfade` binary (redact, batch, --clipboard, --json, pipes, `ashfade check`, .ashfade.toml)
+│  └─ ashfade-app/      # GPUI 0.3 desktop app (Geist UI & fonts, curved split slider, manual drag, review, tray, hotkey, capture)
 ├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, bundle-macos
 ├─ install.sh           # One-line macOS/Linux installer with SHA-256 verification
 ├─ install.ps1          # One-line Windows PowerShell installer with SHA-256 verification

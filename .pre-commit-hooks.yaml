@@ -1,7 +1,7 @@
-- id: kakusu-check
-  name: Kakusu screenshot secret linter
+- id: ashfade-check
+  name: AshFade screenshot secret linter
   description: Offline OCR & QR check that fails if any committed screenshot leaks API keys, .env secrets, emails, IPs, cards, or 2FA QR codes.
-  entry: kakusu check
+  entry: ashfade check
   language: system
   types_or: [png, jpeg, webp]
   pass_filenames: true

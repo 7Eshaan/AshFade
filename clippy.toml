@@ -1,0 +1,3 @@
+# Register proper-noun brand names so `clippy::doc_markdown` doesn't require
+# code backticks around the project name in doc comments.
+doc-valid-idents = ["AshFade", ".."]

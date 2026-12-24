@@ -1,22 +1,22 @@
 #!/usr/bin/env sh
-# Kakusu installer for macOS (Apple Silicon / Intel) and Linux (x86_64).
+# AshFade installer for macOS (Apple Silicon / Intel) and Linux (x86_64).
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/7Eshaan/Kakusu/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/7Eshaan/AshFade/main/install.sh | sh
 # Optional environment variables:
-#   KAKUSU_VERSION      Specific release tag to install (e.g. v0.6.0); defaults to latest
-#   KAKUSU_INSTALL_DIR  CLI install directory (default: $HOME/.local/bin)
+#   ASHFADE_VERSION      Specific release tag to install (e.g. v0.7.0); defaults to latest
+#   ASHFADE_INSTALL_DIR  CLI install directory (default: $HOME/.local/bin)
 
 set -eu
 
-REPO="7Eshaan/Kakusu"
-BIN_DIR="${KAKUSU_INSTALL_DIR:-$HOME/.local/bin}"
+REPO="7Eshaan/AshFade"
+BIN_DIR="${ASHFADE_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() {
-    printf 'kakusu: %s\n' "$*"
+    printf 'ashfade: %s\n' "$*"
 }
 
 fail() {
-    printf 'kakusu error: %s\n' "$*" >&2
+    printf 'ashfade error: %s\n' "$*" >&2
     exit 1
 }
 
@@ -49,8 +49,8 @@ detect_target() {
 }
 
 resolve_version() {
-    if [ -n "${KAKUSU_VERSION:-}" ]; then
-        echo "$KAKUSU_VERSION"
+    if [ -n "${ASHFADE_VERSION:-}" ]; then
+        echo "$ASHFADE_VERSION"
         return
     fi
 
@@ -58,7 +58,7 @@ resolve_version() {
     latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
     tag="${latest_url##*/}"
     if [ -z "$tag" ] || [ "$tag" = "latest" ] || [ "$tag" = "releases" ]; then
-        fail "could not determine latest Kakusu release tag; set KAKUSU_VERSION=v0.6.0 and retry"
+        fail "could not determine latest AshFade release tag; set ASHFADE_VERSION=v0.7.0 and retry"
     fi
     echo "$tag"
 }
@@ -80,15 +80,15 @@ main() {
     target="$(detect_target)"
     version="$(resolve_version)"
     case "$version" in
-        ''|*[!a-zA-Z0-9._+-]*) fail "invalid Kakusu release tag" ;;
+        ''|*[!a-zA-Z0-9._+-]*) fail "invalid AshFade release tag" ;;
     esac
-    archive="kakusu-${version}-${target}.tar.gz"
+    archive="ashfade-${version}-${target}.tar.gz"
     base_url="https://github.com/${REPO}/releases/download/${version}"
 
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "$tmpdir"' EXIT
 
-    say "downloading Kakusu ${version} (${target}) ..."
+    say "downloading AshFade ${version} (${target}) ..."
     curl -fsSL "${base_url}/${archive}" -o "${tmpdir}/${archive}" \
         || fail "failed to download ${base_url}/${archive}"
     curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt" \
@@ -99,59 +99,59 @@ main() {
 
     actual="$(compute_sha256 "${tmpdir}/${archive}")"
     if [ "$actual" != "$expected" ]; then
-        printf 'kakusu error: SHA-256 verification failed!\n  expected: %s\n  actual:   %s\n' "$expected" "$actual" >&2
+        printf 'ashfade error: SHA-256 verification failed!\n  expected: %s\n  actual:   %s\n' "$expected" "$actual" >&2
         exit 1
     fi
     say "verified SHA-256 (${actual%????????????????????????????????????????????????????}...)"
 
     tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
-    stage="${tmpdir}/kakusu-${version}-${target}"
+    stage="${tmpdir}/ashfade-${version}-${target}"
     [ -d "$stage" ] || fail "unexpected archive layout (missing ${stage})"
 
     mkdir -p "$BIN_DIR"
-    cp "${stage}/kakusu" "${BIN_DIR}/kakusu"
-    chmod +x "${BIN_DIR}/kakusu"
+    cp "${stage}/ashfade" "${BIN_DIR}/ashfade"
+    chmod +x "${BIN_DIR}/ashfade"
 
     os="$(uname -s)"
     if [ "$os" = "Darwin" ]; then
-        cp "${stage}/kakusu-app" "${BIN_DIR}/kakusu-app"
-        chmod +x "${BIN_DIR}/kakusu-app"
+        cp "${stage}/ashfade-app" "${BIN_DIR}/ashfade-app"
+        chmod +x "${BIN_DIR}/ashfade-app"
 
-        if [ -d "${stage}/Kakusu.app" ]; then
+        if [ -d "${stage}/AshFade.app" ]; then
             if [ -w "/Applications" ]; then
                 app_parent="/Applications"
             else
                 app_parent="$HOME/Applications"
                 mkdir -p "$app_parent"
             fi
-            app_dest="${app_parent}/Kakusu.app"
-            app_stage="${app_parent}/.Kakusu.app.install.$$"
+            app_dest="${app_parent}/AshFade.app"
+            app_stage="${app_parent}/.AshFade.app.install.$$"
             rm -rf "$app_stage"
-            cp -R "${stage}/Kakusu.app" "$app_stage"
+            cp -R "${stage}/AshFade.app" "$app_stage"
             rm -rf "$app_dest"
             mv "$app_stage" "$app_dest"
             say "installed macOS app -> ${app_dest}"
         fi
     else
-        cp "${stage}/kakusu-app" "${BIN_DIR}/kakusu-app"
-        chmod +x "${BIN_DIR}/kakusu-app"
+        cp "${stage}/ashfade-app" "${BIN_DIR}/ashfade-app"
+        chmod +x "${BIN_DIR}/ashfade-app"
 
         # Install XDG desktop entry for Linux application launchers
         desktop_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
         mkdir -p "$desktop_dir"
-        cat > "${desktop_dir}/kakusu.desktop" <<EOF
+        cat > "${desktop_dir}/ashfade.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Kakusu
+Name=AshFade
 Comment=100% offline screenshot secret redactor
-Exec="${BIN_DIR}/kakusu-app"
+Exec="${BIN_DIR}/ashfade-app"
 Terminal=false
 Categories=Utility;Security;Graphics;
 EOF
-        say "installed desktop entry -> ${desktop_dir}/kakusu.desktop"
+        say "installed desktop entry -> ${desktop_dir}/ashfade.desktop"
     fi
 
-    say "installed CLI -> ${BIN_DIR}/kakusu"
+    say "installed CLI -> ${BIN_DIR}/ashfade"
 
     case ":${PATH}:" in
         *":${BIN_DIR}:"*) ;;
@@ -162,9 +162,9 @@ EOF
     esac
 
     if [ "$os" = "Darwin" ] && [ -n "${app_dest:-}" ]; then
-        say "launch Kakusu with: open \"${app_dest}\""
+        say "launch AshFade with: open \"${app_dest}\""
     else
-        say "launch Kakusu with: kakusu-app  (or CLI: kakusu --help)"
+        say "launch AshFade with: ashfade-app  (or CLI: ashfade --help)"
     fi
 }
 

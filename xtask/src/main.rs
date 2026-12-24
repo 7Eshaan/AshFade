@@ -1,4 +1,4 @@
-//! Workspace automation tasks for Kakusu.
+//! Workspace automation tasks for AshFade.
 //!
 //! Intentionally depends on zero networking Rust crates so `cargo deny check`
 //! guarantees the entire workspace lockfile contains no HTTP/TLS libraries.
@@ -176,9 +176,9 @@ fn verify_models() -> Result<()> {
 
 fn run_benchmarks() -> Result<()> {
     let status = Command::new("cargo")
-        .args(["bench", "-p", "kakusu-core", "--bench", "pipeline"])
+        .args(["bench", "-p", "ashfade-core", "--bench", "pipeline"])
         .status()
-        .context("failed to execute `cargo bench -p kakusu-core --bench pipeline`")?;
+        .context("failed to execute `cargo bench -p ashfade-core --bench pipeline`")?;
     if !status.success() {
         bail!("benchmarks exited with status {status}");
     }
@@ -193,7 +193,7 @@ fn bundle_macos(extra_args: &[String]) -> Result<()> {
     let app_dir = match out_override {
         Some(path) if path.is_absolute() => path,
         Some(path) => root.join(path),
-        None => root.join("target/Kakusu.app"),
+        None => root.join("target/AshFade.app"),
     };
     validate_bundle_destination(&app_dir)?;
     let parent_dir = app_dir
@@ -203,7 +203,7 @@ fn bundle_macos(extra_args: &[String]) -> Result<()> {
     let bundle_name = app_dir
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("Kakusu.app");
+        .unwrap_or("AshFade.app");
     // Stage into a sibling directory so an existing signed Mach-O binary is never
     // overwritten in-place (Apple Silicon caches code-signature blobs per inode).
     let stage_dir = parent_dir.join(format!(".{bundle_name}.{}.tmp", std::process::id()));
@@ -261,24 +261,24 @@ fn resolve_macos_binary(
             root.join(path)
         });
     }
-    let mut build_args = vec!["build", "-p", "kakusu-app"];
+    let mut build_args = vec!["build", "-p", "ashfade-app"];
     if release {
         build_args.push("--release");
     }
     println!(
-        "building kakusu-app ({}) ...",
+        "building ashfade-app ({}) ...",
         if release { "release" } else { "debug" }
     );
     let status = Command::new("cargo")
         .args(&build_args)
         .current_dir(root)
         .status()
-        .context("building kakusu-app for macOS bundle")?;
+        .context("building ashfade-app for macOS bundle")?;
     if !status.success() {
-        bail!("cargo build -p kakusu-app failed with status {status}");
+        bail!("cargo build -p ashfade-app failed with status {status}");
     }
     let profile_dir = if release { "release" } else { "debug" };
-    Ok(root.join("target").join(profile_dir).join("kakusu-app"))
+    Ok(root.join("target").join(profile_dir).join("ashfade-app"))
 }
 
 // A mistyped --out must never recursively delete an unrelated directory.
@@ -288,11 +288,11 @@ fn validate_bundle_destination(path: &Path) -> Result<()> {
     }
     if path.try_exists()? {
         let plist = fs::read_to_string(path.join("Contents/Info.plist"))
-            .context("cannot verify existing Kakusu bundle")?;
-        if !plist.contains("<string>dev.kakusu.app</string>")
-            || !path.join("Contents/MacOS/Kakusu").is_file()
+            .context("cannot verify existing AshFade bundle")?;
+        if !plist.contains("<string>dev.ashfade.app</string>")
+            || !path.join("Contents/MacOS/AshFade").is_file()
         {
-            bail!("refusing to replace a non-Kakusu bundle");
+            bail!("refusing to replace a non-AshFade bundle");
         }
     }
     Ok(())
@@ -306,11 +306,11 @@ fn stage_macos_bundle(root: &Path, bin_src: &Path, stage_dir: &Path, app_dir: &P
     fs::create_dir_all(&macos_dir)?;
     fs::create_dir_all(&resources_dir)?;
 
-    let bin_dst = macos_dir.join("Kakusu");
+    let bin_dst = macos_dir.join("AshFade");
     fs::copy(bin_src, &bin_dst)
         .with_context(|| format!("copying {} -> {}", bin_src.display(), bin_dst.display()))?;
 
-    write_macos_icns(root, &resources_dir.join("Kakusu.icns"))?;
+    write_macos_icns(root, &resources_dir.join("AshFade.icns"))?;
     write_macos_plist(&contents_dir.join("Info.plist"))?;
 
     // Best-effort ad-hoc codesign so macOS keeps Screen Recording TCC permissions consistent.
@@ -325,7 +325,7 @@ fn stage_macos_bundle(root: &Path, bin_src: &Path, stage_dir: &Path, app_dir: &P
 
     validate_bundle_destination(app_dir)?;
     if !app_dir.try_exists()? {
-        return fs::rename(stage_dir, app_dir).context("installing new Kakusu bundle");
+        return fs::rename(stage_dir, app_dir).context("installing new AshFade bundle");
     }
     // Retain the previous bundle until its replacement is in place.
     let backup = stage_dir.with_extension("previous");
@@ -342,11 +342,11 @@ fn stage_macos_bundle(root: &Path, bin_src: &Path, stage_dir: &Path, app_dir: &P
         })?;
         return Err(error).context("installing replacement bundle");
     }
-    fs::remove_dir_all(&backup).context("removing previous Kakusu bundle")
+    fs::remove_dir_all(&backup).context("removing previous AshFade bundle")
 }
 
 fn write_macos_icns(root: &Path, icns_path: &Path) -> Result<()> {
-    let iconset_dir = root.join(format!("target/Kakusu.{}.iconset", std::process::id()));
+    let iconset_dir = root.join(format!("target/AshFade.{}.iconset", std::process::id()));
     let _ = fs::remove_dir_all(&iconset_dir);
     fs::create_dir_all(&iconset_dir)?;
     let icon_sizes: &[(&str, usize)] = &[
@@ -376,7 +376,7 @@ fn write_macos_icns(root: &Path, icns_path: &Path) -> Result<()> {
             .arg(icns_path)
             .arg(&iconset_dir)
             .status()
-            .context("running macOS `iconutil` to create Kakusu.icns")?;
+            .context("running macOS `iconutil` to create AshFade.icns")?;
         if !icon_status.success() {
             bail!("iconutil failed with status {icon_status}");
         }
@@ -394,19 +394,19 @@ fn write_macos_plist(plist_path: &Path) -> Result<()> {
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Kakusu</string>
+    <string>AshFade</string>
     <key>CFBundleDisplayName</key>
-    <string>Kakusu</string>
+    <string>AshFade</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.kakusu.app</string>
+    <string>dev.ashfade.app</string>
     <key>CFBundleVersion</key>
     <string>{version}</string>
     <key>CFBundleShortVersionString</key>
     <string>{version}</string>
     <key>CFBundleExecutable</key>
-    <string>Kakusu</string>
+    <string>AshFade</string>
     <key>CFBundleIconFile</key>
-    <string>Kakusu</string>
+    <string>AshFade</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>NSHighResolutionCapable</key>
@@ -414,7 +414,7 @@ fn write_macos_plist(plist_path: &Path) -> Result<()> {
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Kakusu captures your screen locally to automatically detect and redact secrets offline. Nothing ever leaves your Mac.</string>
+    <string>AshFade captures your screen locally to automatically detect and redact secrets offline. Nothing ever leaves your Mac.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -482,7 +482,7 @@ fn render_macos_app_icon_png(size: usize) -> Result<Vec<u8>> {
 
             // Original "Veiled Prism" architectural mark inside the macOS .icns squircle
             let unit = (half * 1.48) / 24.0;
-            let (facet_d, louvers_d) = sd_kakusu_mark(fx, fy, center, unit);
+            let (facet_d, louvers_d) = sd_ashfade_mark(fx, fy, center, unit);
 
             if body_cov > 0.0 && louvers_d > 0.0 && louvers_d < s * 0.14 {
                 let glow = (1.0 - louvers_d / (s * 0.14)).powi(2);
@@ -510,11 +510,11 @@ fn render_macos_app_icon_png(size: usize) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     PngEncoder::new(&mut png)
         .write_image(&rgba, size as u32, size as u32, ExtendedColorType::Rgba8)
-        .context("encoding Kakusu macOS icon PNG")?;
+        .context("encoding AshFade macOS icon PNG")?;
     Ok(png)
 }
 
-fn sd_kakusu_mark(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
+fn sd_ashfade_mark(fx: f32, fy: f32, center: f32, unit: f32) -> (f32, f32) {
     let u = (fx - center) / unit + 12.0;
     let v = (fy - center) / unit + 12.0;
     let sq = sd_rounded_box(u, v, 12.0, 12.0, 8.8, 8.8, 3.6);
@@ -571,8 +571,8 @@ fn print_usage() {
     println!("Commands:");
     println!("  fetch-models   Download SHA-256 pinned OCR models into models/");
     println!("  verify-models  Verify SHA-256 checksums of local models/");
-    println!("  bench          Run Criterion benchmarks for kakusu-core");
-    println!("  bundle-macos   Build target/Kakusu.app with custom Kakusu.icns icon");
+    println!("  bench          Run Criterion benchmarks for ashfade-core");
+    println!("  bundle-macos   Build target/AshFade.app with custom AshFade.icns icon");
 }
 
 #[cfg(test)]
@@ -580,15 +580,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundle_output_must_be_new_or_an_existing_kakusu_app() {
-        let root = env::temp_dir().join(format!("kakusu-bundle-{}", std::process::id()));
+    fn bundle_output_must_be_new_or_an_existing_ashfade_app() {
+        let root = env::temp_dir().join(format!("ashfade-bundle-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let app = root.join("Test.app");
         assert!(validate_bundle_destination(&root).is_err());
         assert!(validate_bundle_destination(&app).is_ok());
         fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
         assert!(validate_bundle_destination(&app).is_err());
-        fs::write(app.join("Contents/MacOS/Kakusu"), b"stub").unwrap();
+        fs::write(app.join("Contents/MacOS/AshFade"), b"stub").unwrap();
         let plist = app.join("Contents/Info.plist");
         fs::write(&plist, "<string>other.app</string>").unwrap();
         assert!(validate_bundle_destination(&app).is_err());

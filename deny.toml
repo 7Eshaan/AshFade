@@ -42,47 +42,47 @@ allow-wildcard-paths = true
 highlight = "all"
 
 # Hard ban on networking / HTTP / TLS / WebSocket client & server crates.
-# Kakusu is 100% offline by construction — nothing leaves the machine, ever.
+# AshFade is 100% offline by construction — nothing leaves the machine, ever.
 deny = [
     # HTTP clients
-    { crate = "reqwest", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "hyper", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "hyper-util", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "ureq", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "ureq-proto", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "curl", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "curl-sys", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "isahc", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "surf", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "attohttpc", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "minreq", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "cyper", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "nyquest", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "awc", reason = "Kakusu is 100% offline; networking crates are banned" },
+    { crate = "reqwest", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "hyper", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "hyper-util", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "ureq", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "ureq-proto", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "curl", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "curl-sys", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "isahc", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "surf", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "attohttpc", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "minreq", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "cyper", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "nyquest", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "awc", reason = "AshFade is 100% offline; networking crates are banned" },
 
     # HTTP/2, HTTP/3, QUIC & WebSockets
-    { crate = "h2", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "h3", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "quinn", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "tungstenite", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "tokio-tungstenite", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "async-tungstenite", reason = "Kakusu is 100% offline; networking crates are banned" },
+    { crate = "h2", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "h3", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "quinn", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "tungstenite", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "tokio-tungstenite", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "async-tungstenite", reason = "AshFade is 100% offline; networking crates are banned" },
 
     # HTTP servers / web frameworks
-    { crate = "axum", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "actix-web", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "warp", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "rocket", reason = "Kakusu is 100% offline; networking crates are banned" },
-    { crate = "tiny_http", reason = "Kakusu is 100% offline; networking crates are banned" },
+    { crate = "axum", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "actix-web", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "warp", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "rocket", reason = "AshFade is 100% offline; networking crates are banned" },
+    { crate = "tiny_http", reason = "AshFade is 100% offline; networking crates are banned" },
 
     # TLS stacks
-    { crate = "rustls", reason = "Kakusu is 100% offline; TLS/networking crates are banned" },
-    { crate = "native-tls", reason = "Kakusu is 100% offline; TLS/networking crates are banned" },
-    { crate = "openssl", reason = "Kakusu is 100% offline; TLS/networking crates are banned" },
-    { crate = "openssl-sys", reason = "Kakusu is 100% offline; TLS/networking crates are banned" },
-    { crate = "tokio-rustls", reason = "Kakusu is 100% offline; TLS/networking crates are banned" },
-    { crate = "tokio-native-tls", reason = "Kakusu is 100% offline; TLS/networking crates are banned" },
-    { crate = "async-tls", reason = "Kakusu is 100% offline; TLS/networking crates are banned" },
+    { crate = "rustls", reason = "AshFade is 100% offline; TLS/networking crates are banned" },
+    { crate = "native-tls", reason = "AshFade is 100% offline; TLS/networking crates are banned" },
+    { crate = "openssl", reason = "AshFade is 100% offline; TLS/networking crates are banned" },
+    { crate = "openssl-sys", reason = "AshFade is 100% offline; TLS/networking crates are banned" },
+    { crate = "tokio-rustls", reason = "AshFade is 100% offline; TLS/networking crates are banned" },
+    { crate = "tokio-native-tls", reason = "AshFade is 100% offline; TLS/networking crates are banned" },
+    { crate = "async-tls", reason = "AshFade is 100% offline; TLS/networking crates are banned" },
 
     # Forked/unofficial GPUI crates (only official zed-industries/gpui allowed)
     { crate = "gpui-pre", reason = "Use only the official gpui crate" },

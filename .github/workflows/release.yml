@@ -93,33 +93,33 @@ jobs:
         run: cargo run --locked -p xtask -- fetch-models
       - name: Build release binaries
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} -p kakusu-cli
-          cargo build --release --locked --target ${{ matrix.target }} -p kakusu-app ${{ matrix.app_args }}
+          cargo build --release --locked --target ${{ matrix.target }} -p ashfade-cli
+          cargo build --release --locked --target ${{ matrix.target }} -p ashfade-app ${{ matrix.app_args }}
       - name: Package release archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          STAGE="kakusu-${ARCHIVE_VERSION}-${{ matrix.target }}"
+          STAGE="ashfade-${ARCHIVE_VERSION}-${{ matrix.target }}"
           mkdir -p "$STAGE"
-          cp "target/${{ matrix.target }}/release/kakusu" "$STAGE/"
-          cp "target/${{ matrix.target }}/release/kakusu-app" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/ashfade" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/ashfade-app" "$STAGE/"
           if [ "${{ runner.os }}" = "macOS" ]; then
-            cargo run --locked -p xtask -- bundle-macos --bin "target/${{ matrix.target }}/release/kakusu-app" --out "$STAGE/Kakusu.app"
+            cargo run --locked -p xtask -- bundle-macos --bin "target/${{ matrix.target }}/release/ashfade-app" --out "$STAGE/AshFade.app"
           fi
           cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
           if [ "${{ runner.os }}" = "macOS" ]; then
             DMG_STAGE="dmg-stage-${{ matrix.target }}"
-            DMG_NAME="Kakusu-${ARCHIVE_VERSION}-${{ matrix.target }}.dmg"
+            DMG_NAME="AshFade-${ARCHIVE_VERSION}-${{ matrix.target }}.dmg"
             rm -rf "$DMG_STAGE" "$DMG_NAME"
             mkdir -p "$DMG_STAGE"
-            codesign --verify --strict "$STAGE/Kakusu.app"
-            cp -R "$STAGE/Kakusu.app" "$DMG_STAGE/"
+            codesign --verify --strict "$STAGE/AshFade.app"
+            cp -R "$STAGE/AshFade.app" "$DMG_STAGE/"
             ln -s /Applications "$DMG_STAGE/Applications"
             hdiutil create \
-              -volname "Kakusu" \
+              -volname "AshFade" \
               -srcfolder "$DMG_STAGE" \
               -ov \
               -format UDZO \
@@ -130,12 +130,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $stage = "kakusu-${env:ARCHIVE_VERSION}-${{ matrix.target }}"
-          $standaloneExe = "Kakusu-${env:ARCHIVE_VERSION}-${{ matrix.target }}.exe"
+          $stage = "ashfade-${env:ARCHIVE_VERSION}-${{ matrix.target }}"
+          $standaloneExe = "AshFade-${env:ARCHIVE_VERSION}-${{ matrix.target }}.exe"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/kakusu.exe" "$stage/"
-          Copy-Item "target/${{ matrix.target }}/release/kakusu-app.exe" "$stage/"
-          Copy-Item "target/${{ matrix.target }}/release/kakusu-app.exe" "$standaloneExe"
+          Copy-Item "target/${{ matrix.target }}/release/ashfade.exe" "$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/ashfade-app.exe" "$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/ashfade-app.exe" "$standaloneExe"
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE "$stage/"
           Compress-Archive -Path $stage -DestinationPath "$stage.zip"
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -148,10 +148,10 @@ jobs:
           name: release-${{ matrix.target }}
           if-no-files-found: error
           path: |
-            kakusu-*.tar.gz*
-            kakusu-*.zip*
-            Kakusu-*.dmg*
-            Kakusu-*.exe*
+            ashfade-*.tar.gz*
+            ashfade-*.zip*
+            AshFade-*.dmg*
+            AshFade-*.exe*
 
   publish-release:
     permissions:
