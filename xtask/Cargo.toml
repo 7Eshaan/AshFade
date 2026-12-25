@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+ed25519-compact = { workspace = true, features = ["random", "pem"] }
 hex.workspace = true
 image.workspace = true
 sha2.workspace = true

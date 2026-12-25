@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ashfade-core",
     "crates/ashfade-ocr",
+    "crates/ashfade-update",
     "crates/ashfade-cli",
     "crates/ashfade-app",
     "xtask",
@@ -10,6 +11,7 @@ members = [
 default-members = [
     "crates/ashfade-core",
     "crates/ashfade-ocr",
+    "crates/ashfade-update",
     "crates/ashfade-cli",
     "crates/ashfade-app",
 ]
@@ -46,6 +48,7 @@ cast_sign_loss = "allow"
 # Internal crates
 ashfade-core = { path = "crates/ashfade-core" }
 ashfade-ocr = { path = "crates/ashfade-ocr" }
+ashfade-update = { path = "crates/ashfade-update" }
 
 # UI (pinned together in lockstep; pre-1.0)
 gpui = "=0.3.0"
@@ -77,9 +80,11 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 toml = "1.2.3"
 
-# Hashing (xtask model SHA-256 verification)
+# Hashing & cryptographic release verification (pure Rust, zero network crates)
+ed25519-compact = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.11.3"
 hex = "0.4.3"
+semver = "1.0.28"
 
 # Errors & logging
 thiserror = "2.0.21"

@@ -44,9 +44,9 @@ use crate::config::AppConfig;
 use crate::desktop::{DesktopBridge, DesktopEvent, TRAY_SUCCESS_FRAMES};
 use crate::worker::{OcrEngineHandle, render_redacted_output};
 use crate::workspace::app_actions::{
-    CaptureScreen, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo,
-    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, ToggleOverlays, TogglePreview,
-    ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
+    CaptureScreen, CheckForUpdates, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile,
+    PasteImage, Quit, Redo, SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid,
+    ToggleOverlays, TogglePreview, ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::workspace::{AshFadeWorkspace, LaunchAction};
 
@@ -166,6 +166,8 @@ impl AshFadeRuntime {
 impl Global for AshFadeRuntime {}
 
 fn main() {
+    ashfade_update::cleanup_previous_update_artifacts();
+
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -289,6 +291,7 @@ fn register_menus_and_keybindings(cx: &mut App) {
     cx.set_menus(vec![
         Menu::new("AshFade").items(vec![
             MenuItem::action("Settings…", ToggleSettings),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Quit AshFade", Quit),
         ]),

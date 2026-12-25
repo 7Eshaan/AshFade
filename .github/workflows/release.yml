@@ -161,6 +161,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -175,6 +176,34 @@ jobs:
           test "$(awk '{print $2}' SHA256SUMS.txt | sort -u | wc -l)" -eq 7
           sha256sum --strict --check SHA256SUMS.txt
           rm -f ./*.sha256
+      - name: Sign SHA256SUMS.txt with Ed25519 (when release key is configured)
+        env:
+          ASHFADE_SIGNING_KEY: ${{ secrets.ASHFADE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          pub_hex="$(awk '!/^[[:space:]]*#/ && NF { gsub(/[[:space:]]/, "", $0); print; exit }' crates/ashfade-update/release-public-key.hex)"
+          if [ -z "$pub_hex" ]; then
+            echo "No release public key committed in crates/ashfade-update/release-public-key.hex; skipping signature."
+            exit 0
+          fi
+          if [ -z "${ASHFADE_SIGNING_KEY:-}" ]; then
+            echo "error: release-public-key.hex is configured but secrets.ASHFADE_SIGNING_KEY is empty" >&2
+            exit 1
+          fi
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          chmod 700 "$tmpdir"
+          key_file="$tmpdir/signing.pem"
+          sig_bin="$tmpdir/sums.sig.bin"
+          pub_pem="$tmpdir/public.pem"
+          umask 077
+          printf '%s\n' "$ASHFADE_SIGNING_KEY" > "$key_file"
+          openssl pkeyutl -sign -inkey "$key_file" -rawin -in dist/SHA256SUMS.txt -out "$sig_bin"
+          # Verify signature against the committed public key (SPKI DER header + 32-byte raw Ed25519 key).
+          printf '302a300506032b6570032100%s' "$pub_hex" | xxd -r -p | openssl pkey -pubin -inform DER -out "$pub_pem"
+          openssl pkeyutl -verify -pubin -inkey "$pub_pem" -rawin -in dist/SHA256SUMS.txt -sigfile "$sig_bin"
+          xxd -p -c 128 "$sig_bin" > dist/SHA256SUMS.txt.sig
+          test "$(wc -c < dist/SHA256SUMS.txt.sig)" -eq 129
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true

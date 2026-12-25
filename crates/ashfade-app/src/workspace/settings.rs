@@ -8,12 +8,14 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::AshFadeWorkspace;
+use super::{AshFadeWorkspace, UpdateUiState};
 use crate::config::AppConfig;
 #[cfg(target_os = "macos")]
 use crate::config::OcrEngineKind;
 use crate::icons::{icon, paths as icon_paths};
-use crate::motion::{SPRING_SHEET, render_liquid_toggle, render_rolling_readout};
+use crate::motion::{
+    SPRING_SHEET, render_liquid_toggle, render_rolling_readout, render_scanning_shimmer_pill,
+};
 use crate::theme::Palette;
 
 impl AshFadeWorkspace {
@@ -577,6 +579,572 @@ impl AshFadeWorkspace {
             )
     }
 
+    pub(super) fn handle_menu_check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if !self.settings_open {
+            self.settings_open = true;
+            self.settings_generation = self.settings_generation.wrapping_add(1);
+        }
+        self.handle_check_for_updates(cx);
+    }
+
+    pub(super) fn handle_check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Installing { .. }
+        ) {
+            return;
+        }
+        self.update_generation = self.update_generation.wrapping_add(1);
+        let update_gen = self.update_generation;
+        self.update_state = UpdateUiState::Checking;
+        cx.notify();
+
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let exe = std::env::current_exe()
+                        .map_err(|err| anyhow::anyhow!("locating executable: {err}"))?;
+                    ashfade_update::check_for_updates(
+                        env!("CARGO_PKG_VERSION"),
+                        &exe,
+                        ashfade_update::BinaryRole::App,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                if view.update_generation != update_gen {
+                    return;
+                }
+                view.update_state = match result {
+                    Ok(check) if check.status == ashfade_update::UpdateStatus::UpToDate => {
+                        UpdateUiState::UpToDate {
+                            latest_tag: check.latest_tag,
+                        }
+                    }
+                    Ok(check) => UpdateUiState::Available(check),
+                    Err(err) => UpdateUiState::Failed {
+                        message: format!("{err:#}"),
+                        release_url: ashfade_update::release_page_url(None),
+                    },
+                };
+                cx.notify();
+            });
+        });
+        self.update_task = Some(task);
+    }
+
+    fn handle_install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let UpdateUiState::Available(check) = &self.update_state else {
+            return;
+        };
+        let ashfade_update::InstallCapability::CanInstall(target) = &check.install_capability
+        else {
+            return;
+        };
+        let tag = check.latest_tag.clone();
+        let release_url = check.release_url.clone();
+        let target = target.clone();
+
+        self.update_generation = self.update_generation.wrapping_add(1);
+        let update_gen = self.update_generation;
+        self.update_state = UpdateUiState::Installing { tag: tag.clone() };
+        cx.notify();
+
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    ashfade_update::download_and_install(env!("CARGO_PKG_VERSION"), &tag, &target)
+                })
+                .await;
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                if view.update_generation != update_gen {
+                    return;
+                }
+                match result {
+                    Ok(installed) => {
+                        let msg = format!(
+                            "Installed {} · Click Restart AshFade to apply",
+                            installed.tag
+                        );
+                        view.update_state = UpdateUiState::Installed(installed);
+                        view.show_toast(msg, false, window, cx);
+                    }
+                    Err(err) => {
+                        view.update_state = UpdateUiState::Failed {
+                            message: format!("{err:#}"),
+                            release_url,
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.update_task = Some(task);
+    }
+
+    fn handle_restart_after_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let UpdateUiState::Installed(installed) = &self.update_state else {
+            return;
+        };
+        match ashfade_update::spawn_relaunch_after_exit(&installed.target) {
+            Ok(()) => cx.quit(),
+            Err(err) => self.show_toast(format!("Could not relaunch: {err:#}"), true, window, cx),
+        }
+    }
+
+    fn render_update_open_releases_btn(
+        id: &'static str,
+        label: &'static str,
+        url: String,
+        primary: bool,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .flex_shrink_0()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.open_url(&url);
+            }))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(28.0))
+            .px_2p5()
+            .rounded(px(6.0))
+            .bg(if primary { pal.cta_bg } else { pal.bg_elevated })
+            .hover(move |s| {
+                if primary {
+                    s.bg(pal.cta_hover)
+                } else {
+                    s.bg(pal.bg_hover).border_color(pal.border_strong)
+                }
+            })
+            .active(move |s| {
+                if primary {
+                    s.bg(pal.cta_active)
+                } else {
+                    s.bg(pal.bg_active)
+                }
+            })
+            .border_1()
+            .border_color(if primary {
+                pal.cta_bg
+            } else {
+                pal.border_default
+            })
+            .shadow(if primary {
+                pal.primary_shadows()
+            } else {
+                pal.control_shadows()
+            })
+            .text_size(px(11.5))
+            .font_weight(if primary {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .text_color(if primary {
+                pal.cta_text
+            } else {
+                pal.text_primary
+            })
+            .whitespace_nowrap()
+            .child(label)
+            .child(icon(
+                icon_paths::ARROW_RIGHT,
+                11.5,
+                if primary {
+                    pal.cta_text
+                } else {
+                    pal.text_secondary
+                },
+            ))
+    }
+
+    fn render_update_available_body(
+        check: &ashfade_update::UpdateCheck,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let can_install = check.can_auto_install();
+        let reason = check.install_unavailable_reason().map(str::to_owned);
+        let url = check.release_url.clone();
+        div()
+            .pt_2p5()
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.accent_text)
+                            .child(format!("Update available: {}", check.latest_tag)),
+                    )
+                    .child(
+                        div()
+                            .font_family(Self::monospace_font())
+                            .text_size(px(10.5))
+                            .text_color(pal.text_muted)
+                            .child(format!("v{} → {}", check.current, check.latest_tag)),
+                    ),
+            )
+            .when_some(reason, |el, note| {
+                el.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(pal.text_muted)
+                        .whitespace_normal()
+                        .child(note),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .when(can_install, |el| {
+                        el.child(
+                            div()
+                                .id("update-install-btn")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.handle_install_update(window, cx);
+                                }))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .h(px(28.0))
+                                .px_2p5()
+                                .rounded(px(6.0))
+                                .bg(pal.cta_bg)
+                                .hover(|s| s.bg(pal.cta_hover))
+                                .active(|s| s.bg(pal.cta_active))
+                                .shadow(pal.primary_shadows())
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(pal.cta_text)
+                                .child(icon(icon_paths::DOWNLOAD, 12.0, pal.cta_text))
+                                .child("Download & install"),
+                        )
+                    })
+                    .child(Self::render_update_open_releases_btn(
+                        "update-open-release",
+                        if can_install {
+                            "Release notes"
+                        } else {
+                            "Open release page"
+                        },
+                        url,
+                        !can_install,
+                        pal,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_update_installed_body(
+        info: &ashfade_update::InstalledUpdate,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .pt_2p5()
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.green_text)
+                    .child(icon(icon_paths::CHECK, 12.5, pal.green_text))
+                    .child(format!("{} installed and verified", info.tag)),
+            )
+            .child(
+                div()
+                    .id("update-restart-btn")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.handle_restart_after_update(window, cx);
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(30.0))
+                    .px_3()
+                    .rounded(px(6.0))
+                    .bg(pal.cta_bg)
+                    .hover(|s| s.bg(pal.cta_hover))
+                    .active(|s| s.bg(pal.cta_active))
+                    .shadow(pal.primary_shadows())
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.cta_text)
+                    .child(format!("Restart AshFade to use {}", info.tag)),
+            )
+            .into_any_element()
+    }
+
+    fn render_update_failed_body(
+        message: &str,
+        release_url: &str,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .pt_2()
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_1p5()
+                    .text_size(px(11.0))
+                    .text_color(pal.red_text)
+                    .child(icon(icon_paths::ALERT, 13.0, pal.red_text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(message.to_owned()),
+                    ),
+            )
+            .child(div().flex().items_center().gap_2().child(
+                Self::render_update_open_releases_btn(
+                    "update-open-failed",
+                    "Open Releases",
+                    release_url.to_owned(),
+                    false,
+                    pal,
+                    cx,
+                ),
+            ))
+            .into_any_element()
+    }
+
+    fn render_update_status_body(
+        &self,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        match &self.update_state {
+            UpdateUiState::Idle => None,
+            UpdateUiState::Checking => Some(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .child(render_scanning_shimmer_pill(
+                        "settings-update-check",
+                        "Checking GitHub Releases…",
+                        pal,
+                    ))
+                    .into_any_element(),
+            ),
+            UpdateUiState::UpToDate { latest_tag } => Some(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
+                            .text_size(px(11.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(pal.green_text)
+                            .child(icon(icon_paths::CHECK, 12.5, pal.green_text))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("Up to date ({latest_tag})")),
+                            ),
+                    )
+                    .child(Self::render_update_open_releases_btn(
+                        "update-releases-up-to-date",
+                        "Releases",
+                        ashfade_update::release_page_url(Some(latest_tag)),
+                        false,
+                        pal,
+                        cx,
+                    ))
+                    .into_any_element(),
+            ),
+            UpdateUiState::Available(check) => {
+                Some(Self::render_update_available_body(check, pal, cx))
+            }
+            UpdateUiState::Installing { tag } => Some(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(render_scanning_shimmer_pill(
+                        "settings-update-install",
+                        "Downloading & verifying signature…",
+                        pal,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(Self::monospace_font())
+                            .text_color(pal.text_muted)
+                            .child(format!("Verifying Ed25519 + SHA-256 for {tag}")),
+                    )
+                    .into_any_element(),
+            ),
+            UpdateUiState::Installed(info) => {
+                Some(Self::render_update_installed_body(info, pal, cx))
+            }
+            UpdateUiState::Failed {
+                message,
+                release_url,
+            } => Some(Self::render_update_failed_body(
+                message,
+                release_url,
+                pal,
+                cx,
+            )),
+        }
+    }
+
+    fn render_settings_updates(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let busy = matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Installing { .. }
+        );
+        let btn_label = match &self.update_state {
+            UpdateUiState::Checking => "Checking…",
+            UpdateUiState::Installing { .. } => "Installing…",
+            UpdateUiState::Idle => "Check now",
+            _ => "Recheck",
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Self::render_settings_section_label("UPDATES", pal))
+            .child(
+                div()
+                    .px_3p5()
+                    .py_3()
+                    .rounded(px(8.0))
+                    .bg(pal.bg_surface)
+                    .border_1()
+                    .border_color(pal.border_default)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .child(format!(
+                                                "AshFade v{}",
+                                                env!("CARGO_PKG_VERSION")
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(pal.text_muted)
+                                            .whitespace_normal()
+                                            .child("Manual check · offline at rest"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("check-updates-btn")
+                                    .flex_shrink_0()
+                                    .when(!busy, gpui::Styled::cursor_pointer)
+                                    .when(!busy, |el| {
+                                        el.on_click(cx.listener(|this, _, _, cx| {
+                                            this.handle_check_for_updates(cx);
+                                        }))
+                                        .hover(|s| {
+                                            s.bg(pal.bg_hover).border_color(pal.border_strong)
+                                        })
+                                        .active(|s| s.bg(pal.bg_active))
+                                    })
+                                    .opacity(if busy { 0.55 } else { 1.0 })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(px(28.0))
+                                    .px_3()
+                                    .rounded(px(6.0))
+                                    .bg(pal.bg_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_default)
+                                    .shadow(pal.control_shadows())
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .whitespace_nowrap()
+                                    .child(btn_label),
+                            ),
+                    )
+                    .when_some(
+                        self.render_update_status_body(pal, cx),
+                        gpui::ParentElement::child,
+                    ),
+            )
+    }
+
     pub(super) fn render_settings_drawer(
         &self,
         pal: &Palette,
@@ -638,7 +1206,8 @@ impl AshFadeWorkspace {
                             .child(self.render_settings_ocr_engine(pal, cx))
                             .child(self.render_settings_regions(pal, cx))
                             .child(self.render_settings_padding(pal, cx))
-                            .child(self.render_settings_allowlist(pal, cx)),
+                            .child(self.render_settings_allowlist(pal, cx))
+                            .child(self.render_settings_updates(pal, cx)),
                     )
                     .child(
                         div()

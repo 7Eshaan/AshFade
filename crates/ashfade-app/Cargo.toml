@@ -34,6 +34,7 @@ gpui_platform.workspace = true
 image = { workspace = true, features = ["jpeg", "webp"] }
 ashfade-core.workspace = true
 ashfade-ocr.workspace = true
+ashfade-update.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true

@@ -42,6 +42,8 @@ fn main() -> Result<()> {
         Some("verify-models") => verify_models(),
         Some("bench") => run_benchmarks(),
         Some("bundle-macos") => bundle_macos(&args.collect::<Vec<_>>()),
+        Some("keygen") => keygen_release_signing(&args.collect::<Vec<_>>()),
+        Some("sign-release") => sign_release_checksums(&args.collect::<Vec<_>>()),
         Some("help") | None => {
             print_usage();
             Ok(())
@@ -567,6 +569,106 @@ fn blend_rgba(rgba: &mut [u8], size: usize, x: usize, y: usize, color: [u8; 3], 
     rgba[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
+fn keygen_release_signing(extra_args: &[String]) -> Result<()> {
+    use ed25519_compact::KeyPair;
+
+    let mut force = false;
+    for arg in extra_args {
+        match arg.as_str() {
+            "--force" => force = true,
+            other => bail!("unknown flag for `keygen`: {other}"),
+        }
+    }
+
+    let root = workspace_root()?;
+    let pub_path = root.join("crates/ashfade-update/release-public-key.hex");
+    if pub_path.exists() && !force {
+        let existing = fs::read_to_string(&pub_path)
+            .with_context(|| format!("reading {}", pub_path.display()))?;
+        let has_key = existing
+            .lines()
+            .map(str::trim)
+            .any(|line| !line.is_empty() && !line.starts_with('#'));
+        if has_key {
+            bail!(
+                "{} already contains a release public key; pass `--force` only if rotating keys",
+                pub_path.display()
+            );
+        }
+    }
+
+    let kp = KeyPair::generate();
+    let pub_hex = hex::encode(kp.pk.as_ref());
+    let content = format!(
+        "# Embedded Ed25519 release verifying public key (64 lowercase hex characters).\n\
+         # Generated via `cargo xtask keygen`. Safe to commit.\n\
+         {pub_hex}\n"
+    );
+    fs::write(&pub_path, content).with_context(|| format!("writing {}", pub_path.display()))?;
+
+    let pem = kp.sk.to_pem();
+    println!(
+        "wrote Ed25519 verifying public key -> {}",
+        pub_path.display()
+    );
+    println!("public key (hex): {pub_hex}");
+    println!();
+    println!("=== PRIVATE SIGNING KEY (SAVE ONCE IN GITHUB SECRETS AS `ASHFADE_SIGNING_KEY`) ===");
+    print!("{pem}");
+    if !pem.ends_with('\n') {
+        println!();
+    }
+    println!("=== NEVER COMMIT THIS PRIVATE KEY ===");
+    Ok(())
+}
+
+fn sign_release_checksums(extra_args: &[String]) -> Result<()> {
+    use ed25519_compact::{PublicKey, SecretKey};
+
+    let [sums_arg] = extra_args else {
+        bail!("usage: cargo xtask sign-release <path/to/SHA256SUMS.txt>");
+    };
+    let pem = env::var("ASHFADE_SIGNING_KEY")
+        .context("ASHFADE_SIGNING_KEY environment variable is required to sign releases")?;
+    let sk = SecretKey::from_pem(pem.trim())
+        .map_err(|err| anyhow::anyhow!("invalid Ed25519 PEM private key: {err}"))?;
+
+    let root = workspace_root()?;
+    let pub_path = root.join("crates/ashfade-update/release-public-key.hex");
+    let expected_pk_hex = fs::read_to_string(&pub_path).ok().and_then(|raw| {
+        raw.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_owned)
+    });
+    let derived_pk = sk.public_key();
+    if let Some(hex_key) = expected_pk_hex {
+        let bytes = hex::decode(&hex_key).context("committed release public key is invalid hex")?;
+        let committed_pk = PublicKey::from_slice(&bytes)
+            .map_err(|err| anyhow::anyhow!("committed release public key is invalid: {err}"))?;
+        if committed_pk != derived_pk {
+            bail!(
+                "ASHFADE_SIGNING_KEY does not match committed public key in {}",
+                pub_path.display()
+            );
+        }
+    }
+
+    let sums_path = Path::new(sums_arg);
+    let sums_bytes =
+        fs::read(sums_path).with_context(|| format!("reading {}", sums_path.display()))?;
+    let sig = sk.sign(&sums_bytes, None);
+    derived_pk
+        .verify(&sums_bytes, &sig)
+        .map_err(|err| anyhow::anyhow!("signature self-check failed: {err}"))?;
+
+    let sig_path = PathBuf::from(format!("{}.sig", sums_path.display()));
+    let sig_hex = format!("{}\n", hex::encode(sig.as_ref()));
+    fs::write(&sig_path, sig_hex).with_context(|| format!("writing {}", sig_path.display()))?;
+    println!("signed {} -> {}", sums_path.display(), sig_path.display());
+    Ok(())
+}
+
 fn print_usage() {
     println!("Usage: cargo xtask <command>");
     println!();
@@ -575,6 +677,8 @@ fn print_usage() {
     println!("  verify-models  Verify SHA-256 checksums of local models/");
     println!("  bench          Run Criterion benchmarks for ashfade-core");
     println!("  bundle-macos   Build target/AshFade.app with custom AshFade.icns icon");
+    println!("  keygen         Generate an Ed25519 release signing keypair");
+    println!("  sign-release   Sign SHA256SUMS.txt using ASHFADE_SIGNING_KEY");
 }
 
 #[cfg(test)]
@@ -597,5 +701,63 @@ mod tests {
         write_macos_plist(&plist).unwrap();
         assert!(validate_bundle_destination(&app).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ed25519_pem_round_trip_matches_rfc8032_raw_signature() {
+        use ed25519_compact::{KeyPair, PublicKey, SecretKey, Signature};
+
+        let kp = KeyPair::generate();
+        let pem = kp.sk.to_pem();
+        let reloaded_sk = SecretKey::from_pem(&pem).expect("reloading PKCS#8 PEM private key");
+        assert_eq!(reloaded_sk.public_key(), kp.pk);
+
+        let payload = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ashfade-v0.8.0-aarch64-apple-darwin.tar.gz\n";
+        let sig_hex = hex::encode(reloaded_sk.sign(payload, None).as_ref());
+        let pk_hex = hex::encode(kp.pk.as_ref());
+
+        let pk = PublicKey::from_slice(&hex::decode(&pk_hex).unwrap()).unwrap();
+        let sig = Signature::from_slice(&hex::decode(&sig_hex).unwrap()).unwrap();
+        pk.verify(payload, &sig)
+            .expect("signature verifies cleanly");
+
+        // Verify `ed25519-compact` PKCS#8 PEM + raw signature interop with system `openssl`
+        // (matching `.github/workflows/release.yml` when `openssl` supports Ed25519 `-rawin`).
+        #[cfg(unix)]
+        if let Ok(ver) = Command::new("openssl").arg("version").output()
+            && ver.status.success()
+            && String::from_utf8_lossy(&ver.stdout).starts_with("OpenSSL ")
+        {
+            let dir =
+                env::temp_dir().join(format!("ashfade-openssl-interop-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let key_file = dir.join("signing.pem");
+            let msg_file = dir.join("SHA256SUMS.txt");
+            let sig_file = dir.join("sums.sig.bin");
+            fs::write(&key_file, &pem).unwrap();
+            fs::write(&msg_file, payload).unwrap();
+
+            let status = Command::new("openssl")
+                .args(["pkeyutl", "-sign", "-inkey"])
+                .arg(&key_file)
+                .args(["-rawin", "-in"])
+                .arg(&msg_file)
+                .args(["-out"])
+                .arg(&sig_file)
+                .status()
+                .unwrap();
+            assert!(
+                status.success(),
+                "openssl pkeyutl -sign must accept keygen PEM"
+            );
+
+            let openssl_sig_bytes = fs::read(&sig_file).unwrap();
+            assert_eq!(openssl_sig_bytes.len(), 64);
+            let openssl_sig = Signature::from_slice(&openssl_sig_bytes).unwrap();
+            pk.verify(payload, &openssl_sig)
+                .expect("ashfade-update must verify OpenSSL Ed25519 signature");
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

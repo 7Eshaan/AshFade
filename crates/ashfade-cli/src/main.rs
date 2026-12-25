@@ -71,6 +71,19 @@ enum Commands {
     /// Scan images/directories for leaked secrets and exit non-zero if any are found.
     /// Ideal for pre-commit hooks and CI pipelines ("lint your screenshots for leaks").
     Check(CheckArgs),
+    /// Manually check GitHub Releases for a newer version of AshFade and install verified updates.
+    Update(UpdateArgs),
+}
+
+#[derive(Debug, Args)]
+struct UpdateArgs {
+    /// Only check whether a newer release is available without downloading or installing.
+    #[arg(long)]
+    check: bool,
+
+    /// Output a machine-readable JSON update check report (implies `--check`).
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -873,7 +886,96 @@ fn execute_batch_jobs<B: OcrBackend>(
     })
 }
 
+#[derive(Debug, Serialize)]
+struct UpdateJsonReport {
+    current: String,
+    latest: String,
+    latest_tag: String,
+    update_available: bool,
+    signing_configured: bool,
+    can_install: bool,
+    release_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+fn run_update(args: &UpdateArgs) -> Result<ExitCode> {
+    let current_exe = std::env::current_exe().context("locating current ashfade executable")?;
+    let check = ashfade_update::check_for_updates(
+        env!("CARGO_PKG_VERSION"),
+        &current_exe,
+        ashfade_update::BinaryRole::Cli,
+    )?;
+
+    if args.json {
+        let report = UpdateJsonReport {
+            current: check.current.to_string(),
+            latest: check.latest.to_string(),
+            latest_tag: check.latest_tag.clone(),
+            update_available: check.status == ashfade_update::UpdateStatus::Available,
+            signing_configured: check.signing_configured,
+            can_install: check.can_auto_install(),
+            release_url: check.release_url.clone(),
+            note: check.install_unavailable_reason().map(str::to_owned),
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if check.status == ashfade_update::UpdateStatus::UpToDate {
+        eprintln!("ashfade: already up to date (v{})", check.current);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if args.check {
+        eprintln!(
+            "ashfade: update available v{} -> {}",
+            check.current, check.latest_tag
+        );
+        eprintln!("  release: {}", check.release_url);
+        if let Some(reason) = check.install_unavailable_reason() {
+            eprintln!("  note:    {reason}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if !check.can_auto_install() {
+        let reason = check
+            .install_unavailable_reason()
+            .unwrap_or("automatic installation unavailable");
+        bail!(
+            "update {} is available ({}) but cannot be auto-installed: {reason}",
+            check.latest_tag,
+            check.release_url
+        );
+    }
+
+    let ashfade_update::InstallCapability::CanInstall(target) = check.install_capability else {
+        bail!("install target unavailable");
+    };
+    eprintln!(
+        "ashfade: downloading & verifying {} (Ed25519 + SHA-256) ...",
+        check.latest_tag
+    );
+    let installed = ashfade_update::download_and_install(
+        env!("CARGO_PKG_VERSION"),
+        &check.latest_tag,
+        &target,
+    )?;
+    eprintln!(
+        "ashfade: updated to {} (sha256 {}...)",
+        installed.tag,
+        &installed.archive_sha256[..12]
+    );
+    for path in &installed.updated_paths {
+        eprintln!("  updated: {}", path.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
+    ashfade_update::cleanup_previous_update_artifacts();
+
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(io::stderr)
@@ -882,6 +984,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Some(Commands::Check(check_args)) => run_check(check_args),
+        Some(Commands::Update(update_args)) => run_update(update_args),
         None => run_redact(&cli),
     };
 

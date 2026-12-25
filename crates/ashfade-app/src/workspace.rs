@@ -93,6 +93,7 @@ pub(crate) mod app_actions {
             ZoomOut,
             ZoomReset,
             ToggleSettings,
+            CheckForUpdates,
             EscapeAction,
             Quit,
         ]
@@ -100,9 +101,9 @@ pub(crate) mod app_actions {
 }
 
 use app_actions::{
-    CaptureScreen, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile, PasteImage, Quit, Redo,
-    SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid, ToggleOverlays, TogglePreview,
-    ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
+    CaptureScreen, CheckForUpdates, CopyAndHide, CopyCleanImage, EscapeAction, OpenFile,
+    PasteImage, Quit, Redo, SavePng, StyleBlur, StyleLabel, StylePixelate, StyleSolid,
+    ToggleOverlays, TogglePreview, ToggleSettings, ToggleSplit, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Active display mode for the screenshot canvas.
@@ -221,6 +222,26 @@ struct DragSelection {
     current: Point<Pixels>,
 }
 
+/// Manual update check & verified install UI state (never triggers in background).
+#[derive(Default)]
+enum UpdateUiState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        latest_tag: String,
+    },
+    Available(ashfade_update::UpdateCheck),
+    Installing {
+        tag: String,
+    },
+    Installed(ashfade_update::InstalledUpdate),
+    Failed {
+        message: String,
+        release_url: String,
+    },
+}
+
 /// Top-level AshFade GPUI view entity.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct AshFadeWorkspace {
@@ -254,6 +275,9 @@ pub(crate) struct AshFadeWorkspace {
     copied_confirm: bool,
     toast_generation: u64,
     toast: Option<Toast>,
+    update_state: UpdateUiState,
+    update_generation: u64,
+    update_task: Option<Task<()>>,
     scan_task: Option<Task<()>>,
     preview_task: Option<Task<()>>,
     copy_task: Option<Task<()>>,
@@ -328,6 +352,9 @@ impl AshFadeWorkspace {
             copied_confirm: false,
             toast_generation: 0,
             toast: None,
+            update_state: UpdateUiState::Idle,
+            update_generation: 0,
+            update_task: None,
             scan_task: None,
             preview_task: None,
             copy_task: None,
@@ -1987,6 +2014,9 @@ impl AshFadeWorkspace {
         }))
         .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| {
             this.handle_toggle_settings(cx);
+        }))
+        .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
+            this.handle_menu_check_for_updates(cx);
         }))
         .on_action(cx.listener(|this, _: &EscapeAction, window, cx| {
             this.handle_escape(window, cx);
