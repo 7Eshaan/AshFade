@@ -26,6 +26,12 @@
 
 ---
 
+## What’s new in v0.8.0
+
+- **Ember Orange brand identity & true-black dark mode.** Pure `#000000` dark surfaces with crisp achromatic grays, open theme-aware **Veiled Prism** header logo (matching updated tray, Dock, and `.icns` icons), Ember Orange primary CTAs (`Paste screenshot`, `Copy clean image`, `Retry scan`), and an Ember-accented curved Before/After split divider.
+- **Bespoke redaction style switcher.** Custom vector icons for **Blur**, **Pixelate**, **Solid**, and **Label** inside a variable-width spring-animated segmented pill with `1`–`4` keybind badges.
+- **Manual Ed25519-signed updater.** On-demand **Check for updates** in Settings (`AshFade → Check for Updates…`) and `ashfade update [--check|--json]` in the CLI, using hardened HTTPS-only OS `curl` + pure-Rust Ed25519 (`ed25519-compact`) & SHA-256 verification and atomic OS swaps—preserving **0 networking crates** in `Cargo.lock` and **0 background network activity**.
+
 ## What’s new in v0.7.0
 
 - **Renamed from Kakusu to AshFade.** CLI is now `ashfade` (`ashfade check`), desktop app is `ashfade-app` / `AshFade.app` (`dev.ashfade.app`), configuration lives at `~/.config/ashfade/config.toml` / `.ashfade.toml`, and installer environment variables are `ASHFADE_VERSION` / `ASHFADE_INSTALL_DIR`.
@@ -75,7 +81,7 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/AshFade/main/install.sh | s
 
 - On macOS, installs the `ashfade` CLI to `~/.local/bin` and **`AshFade.app`** (with custom icon) into `/Applications/AshFade.app`.
 - On Linux, installs `ashfade` and `ashfade-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/AshFade/releases). Set `ASHFADE_VERSION=v0.7.0` to pin a specific tag.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/AshFade/releases). Set `ASHFADE_VERSION=v0.8.0` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
@@ -200,7 +206,7 @@ Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-c
 ```yaml
 repos:
   - repo: https://github.com/7Eshaan/AshFade
-    rev: v0.7.0
+    rev: v0.8.0
     hooks:
       - id: ashfade-check
 ```
@@ -349,9 +355,10 @@ AshFade/
 │  │   ├─ redact.rs     #   irreversible Blur / Pixelate / Solid / Label + clean PNG + proptest
 │  │   └─ pipeline.rs   #   OcrBackend -> Detectors -> Allowlist -> Locator -> Redactor
 │  ├─ ashfade-ocr/      # OcrsBackend (ocrs 0.14 + rten 0.28, embedded ONNX) + macOS AppleVisionBackend (direct CGImage)
-│  ├─ ashfade-cli/      # `ashfade` binary (redact, batch, --clipboard, --json, pipes, `ashfade check`, .ashfade.toml)
+│  ├─ ashfade-update/   # #![forbid(unsafe_code)], manual Ed25519 + SHA-256 updater via OS curl (0 net crates, 0 background traffic)
+│  ├─ ashfade-cli/      # `ashfade` binary (redact, batch, --clipboard, --json, pipes, `ashfade check`, `ashfade update`, .ashfade.toml)
 │  └─ ashfade-app/      # GPUI 0.3 desktop app (Geist UI & fonts, curved split slider, manual drag, review, tray, hotkey, capture)
-├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, bundle-macos
+├─ xtask/               # fetch-models (curl + sha2 verify, 0 net crates), verify-models, bench, bundle-macos, keygen, sign-release
 ├─ install.sh           # One-line macOS/Linux installer with SHA-256 verification
 ├─ install.ps1          # One-line Windows PowerShell installer with SHA-256 verification
 ├─ assets/demo/         # Synthetic before/after demo screenshots (clearly fake secrets only)
