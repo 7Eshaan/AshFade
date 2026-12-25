@@ -26,6 +26,10 @@
 
 ---
 
+## What’s new in v0.8.1
+
+- **Signed 1-click updates enabled out of the box.** Ships the embedded Ed25519 verifying public key and publishes cryptographically signed `SHA256SUMS.txt.sig` manifests from release CI so verified in-app and `ashfade update` installs work automatically.
+
 ## What’s new in v0.8.0
 
 - **Ember Orange brand identity & true-black dark mode.** Pure `#000000` dark surfaces with crisp achromatic grays, open theme-aware **Veiled Prism** header logo (matching updated tray, Dock, and `.icns` icons), Ember Orange primary CTAs (`Paste screenshot`, `Copy clean image`, `Retry scan`), and an Ember-accented curved Before/After split divider.
@@ -81,7 +85,7 @@ curl -fsSL https://raw.githubusercontent.com/7Eshaan/AshFade/main/install.sh | s
 
 - On macOS, installs the `ashfade` CLI to `~/.local/bin` and **`AshFade.app`** (with custom icon) into `/Applications/AshFade.app`.
 - On Linux, installs `ashfade` and `ashfade-app` to `~/.local/bin` plus a desktop launcher entry.
-- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/AshFade/releases). Set `ASHFADE_VERSION=v0.8.0` to pin a specific tag.
+- Verifies every archive against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/7Eshaan/AshFade/releases). Set `ASHFADE_VERSION=v0.8.1` to pin a specific tag.
 
 **Windows (PowerShell, x86_64):**
 
@@ -206,7 +210,7 @@ Or add to `.pre-commit-config.yaml` (backed by [`.pre-commit-hooks.yaml`](.pre-c
 ```yaml
 repos:
   - repo: https://github.com/7Eshaan/AshFade
-    rev: v0.8.0
+    rev: v0.8.1
     hooks:
       - id: ashfade-check
 ```

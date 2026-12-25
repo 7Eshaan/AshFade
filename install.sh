@@ -3,7 +3,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/7Eshaan/AshFade/main/install.sh | sh
 # Optional environment variables:
-#   ASHFADE_VERSION      Specific release tag to install (e.g. v0.8.0); defaults to latest
+#   ASHFADE_VERSION      Specific release tag to install (e.g. v0.8.1); defaults to latest
 #   ASHFADE_INSTALL_DIR  CLI install directory (default: $HOME/.local/bin)
 
 set -eu
@@ -58,7 +58,7 @@ resolve_version() {
     latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
     tag="${latest_url##*/}"
     if [ -z "$tag" ] || [ "$tag" = "latest" ] || [ "$tag" = "releases" ]; then
-        fail "could not determine latest AshFade release tag; set ASHFADE_VERSION=v0.8.0 and retry"
+        fail "could not determine latest AshFade release tag; set ASHFADE_VERSION=v0.8.1 and retry"
     fi
     echo "$tag"
 }

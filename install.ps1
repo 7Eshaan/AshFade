@@ -2,7 +2,7 @@
 # Usage:
 #   irm https://raw.githubusercontent.com/7Eshaan/AshFade/main/install.ps1 | iex
 # Optional environment variables:
-#   $env:ASHFADE_VERSION      Specific release tag (e.g. v0.8.0); defaults to latest
+#   $env:ASHFADE_VERSION      Specific release tag (e.g. v0.8.1); defaults to latest
 #   $env:ASHFADE_INSTALL_DIR  Install directory (default: $env:LOCALAPPDATA\AshFade\bin)
 
 $ErrorActionPreference = "Stop"
@@ -19,7 +19,7 @@ function Resolve-Version {
     }
     $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "ashfade-installer" }
     if (-not $release.tag_name) {
-        throw "Could not resolve latest AshFade release tag; set `$env:ASHFADE_VERSION = 'v0.8.0' and retry."
+        throw "Could not resolve latest AshFade release tag; set `$env:ASHFADE_VERSION = 'v0.8.1' and retry."
     }
     return $release.tag_name
 }

@@ -2,6 +2,12 @@
 
 All notable changes to **AshFade** (formerly **Kakusu**) are documented in this file.
 
+## [0.8.1] — 2026-12-25
+
+### Signed Release Verification Enabled
+
+- Embedded the official Ed25519 release verifying public key (`crates/ashfade-update/release-public-key.hex`) and enabled automated Ed25519 signing of `SHA256SUMS.txt` (`SHA256SUMS.txt.sig`) in release CI so verified 1-click updates work out of the box in both `AshFade.app` / `ashfade-app` and `ashfade update`.
+
 ## [0.8.0] — 2026-12-25
 
 ### Ember Brand Refresh, True-Black Dark Mode & Manual Signed Updater
