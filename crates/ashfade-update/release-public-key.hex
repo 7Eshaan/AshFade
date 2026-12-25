@@ -1,8 +1,3 @@
 # Embedded Ed25519 release verifying public key (64 lowercase hex characters).
-#
-# Run `cargo xtask keygen` once to generate your release signing keypair:
-# - This file will be populated with the 32-byte public key (safe to commit).
-# - Add the printed PKCS#8 PEM private key to GitHub Actions Secrets as `ASHFADE_SIGNING_KEY`.
-#
-# While empty, AshFade still checks GitHub Releases for new versions and links to
-# the release page, while refusing unverified automatic installation.
+# Generated via `cargo xtask keygen`. Safe to commit.
+8a3aca37b0edf8a8916e866d70212f750155fa4542162fe7c0fd8d401cabd1ed
