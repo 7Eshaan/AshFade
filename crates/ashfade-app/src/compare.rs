@@ -351,13 +351,14 @@ impl Compare {
         after: Arc<RenderImage>,
         width: f32,
         height: f32,
-        _pal: &Palette,
+        pal: &Palette,
     ) -> impl IntoElement {
         let position = self.pos.position;
         let bend = self.bend.position;
         let stroke_t = self.stroke_press.position.clamp(0.0, 1.3);
         let held = self.held();
         let hovered = self.hovered;
+        let accent = pal.accent;
 
         let handle_scale = if held {
             1.08
@@ -398,7 +399,7 @@ impl Compare {
                                     f32::from(bounds.size.height),
                                 );
                                 if let Err(err) =
-                                    divider.paint(bounds, &before, after, stroke_t, window)
+                                    divider.paint(bounds, &before, after, stroke_t, accent, window)
                                 {
                                     tracing::warn!(?err, "failed to paint comparison preview");
                                 }
@@ -418,6 +419,8 @@ impl Compare {
                 height,
                 handle_scale,
                 chevron_split,
+                accent,
+                held || hovered,
             ))
     }
 }
@@ -428,17 +431,28 @@ fn render_handle(
     height: f32,
     handle_scale: f32,
     chevron_split: f32,
+    accent: gpui::Hsla,
+    active: bool,
 ) -> impl IntoElement {
+    let mut shadows = vec![
+        BoxShadow::new(px(0.0), px(4.0), rgba(0x0000_0088).into()).blur_radius(px(14.0)),
+        BoxShadow::new(px(0.0), px(1.0), rgba(0x0000_0054).into()).blur_radius(px(3.0)),
+    ];
+    if active {
+        shadows.push(
+            BoxShadow::new(px(0.0), px(0.0), accent.opacity(0.38))
+                .blur_radius(px(12.0))
+                .spread_radius(px(1.0)),
+        );
+    }
+
     div()
         .absolute()
         .rounded_full()
-        .bg(rgb(0x000a_0a0a))
+        .bg(rgb(0x0005_0505))
         .border_1()
-        .border_color(rgba(0xffff_ff40))
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(4.0), rgba(0x0000_0078).into()).blur_radius(px(14.0)),
-            BoxShadow::new(px(0.0), px(1.0), rgba(0x0000_0048).into()).blur_radius(px(3.0)),
-        ])
+        .border_color(if active { accent } else { accent.opacity(0.84) })
+        .shadow(shadows)
         .flex()
         .items_center()
         .justify_center()
@@ -538,6 +552,7 @@ impl CurvedDivider {
         before: &Arc<RenderImage>,
         after: Arc<RenderImage>,
         stroke_t: f32,
+        accent: gpui::Hsla,
         window: &mut Window,
     ) -> gpui::Result<()> {
         let corners = gpui::Corners::all(px(8.0));
@@ -579,7 +594,7 @@ impl CurvedDivider {
             }
         }
 
-        // 3. Paint the smooth quadratic Bézier divider stroke (`4.0->5.5` shadow, `2.0->3.5` white).
+        // 3. Paint the smooth quadratic Bézier divider stroke (`4.0->5.5` dark halo, `2.0->3.5` Ember accent).
         let end_x = bounds.left() + px(self.middle - self.trail);
         let ctrl_x = bounds.left() + px(self.middle + self.trail);
         let mid_y = bounds.top() + px(self.height * 0.5);
@@ -587,11 +602,10 @@ impl CurvedDivider {
         let shadow_w = 4.0 + 1.5 * stroke_t;
         let core_w = 2.0 + 1.5 * stroke_t;
         let dark: gpui::Hsla = rgb(0x0000_0000).into();
-        let white: gpui::Hsla = rgb(0x00ff_ffff).into();
 
         for (stroke_w, color) in [
-            (shadow_w, dark.opacity(0.22)),
-            (core_w, white.opacity(0.98)),
+            (shadow_w, dark.opacity(0.42)),
+            (core_w, accent.opacity(0.98)),
         ] {
             let mut line = PathBuilder::stroke(px(stroke_w));
             line.move_to(point(end_x, bounds.top()));

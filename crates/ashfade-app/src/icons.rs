@@ -34,6 +34,10 @@ pub(crate) mod paths {
     pub(crate) const ARROW_RIGHT: &str = "icons/arrow-right.svg";
     pub(crate) const LOGO_FACET: &str = "icons/logo-facet.svg";
     pub(crate) const LOGO_LOUVERS: &str = "icons/logo-louvers.svg";
+    pub(crate) const STYLE_BLUR: &str = "icons/style-blur.svg";
+    pub(crate) const STYLE_PIXELATE: &str = "icons/style-pixelate.svg";
+    pub(crate) const STYLE_SOLID: &str = "icons/style-solid.svg";
+    pub(crate) const STYLE_LABEL: &str = "icons/style-label.svg";
 }
 
 /// Zero-I/O embedded [`AssetSource`] serving AshFade's vector iconography and brand mark.
@@ -65,6 +69,10 @@ impl AssetSource for AshFadeAssets {
             paths::ARROW_RIGHT => Some(SVG_ARROW_RIGHT),
             paths::LOGO_FACET => Some(SVG_LOGO_FACET),
             paths::LOGO_LOUVERS => Some(SVG_LOGO_LOUVERS),
+            paths::STYLE_BLUR => Some(SVG_STYLE_BLUR),
+            paths::STYLE_PIXELATE => Some(SVG_STYLE_PIXELATE),
+            paths::STYLE_SOLID => Some(SVG_STYLE_SOLID),
+            paths::STYLE_LABEL => Some(SVG_STYLE_LABEL),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -96,6 +104,10 @@ impl AssetSource for AshFadeAssets {
                 paths::ARROW_RIGHT.into(),
                 paths::LOGO_FACET.into(),
                 paths::LOGO_LOUVERS.into(),
+                paths::STYLE_BLUR.into(),
+                paths::STYLE_PIXELATE.into(),
+                paths::STYLE_SOLID.into(),
+                paths::STYLE_LABEL.into(),
             ])
         } else {
             Ok(Vec::new())
@@ -167,6 +179,18 @@ const SVG_LOGO_FACET: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width
 /// Original AshFade "Veiled Prism" mark — Layer 2: three stepped precision redaction louvers.
 const SVG_LOGO_LOUVERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="15.1" y="9.0" width="5.7" height="2.6" rx="1.3" fill="#000000"/><rect x="10.5" y="13.6" width="10.3" height="2.6" rx="1.3" fill="#000000"/><rect x="5.9" y="18.2" width="14.9" height="2.6" rx="1.3" fill="#000000"/></svg>"##;
 
+/// Redaction style icon — Blur: concentric solid core, feathered middle ring, and 12-dash outer halo.
+const SVG_STYLE_BLUR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10.2" stroke="#000000" stroke-opacity="0.34" stroke-width="1.5" stroke-dasharray="2.45 2.89" stroke-linecap="round"/><circle cx="12" cy="12" r="6.8" stroke="#000000" stroke-opacity="0.65" stroke-width="1.8"/><circle cx="12" cy="12" r="3.2" fill="#000000"/></svg>"##;
+
+/// Redaction style icon — Pixelate: 3×3 dithered rounded-square mosaic grid with stepped alpha weights.
+const SVG_STYLE_PIXELATE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="2.5" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.95"/><rect x="9.4" y="2.5" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.45"/><rect x="16.3" y="2.5" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.80"/><rect x="2.5" y="9.4" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.35"/><rect x="9.4" y="9.4" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="1.0"/><rect x="16.3" y="9.4" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.50"/><rect x="2.5" y="16.3" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.75"/><rect x="9.4" y="16.3" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.40"/><rect x="16.3" y="16.3" width="5.2" height="5.2" rx="1.1" fill="#000000" fill-opacity="0.95"/></svg>"##;
+
+/// Redaction style icon — Solid: crisp horizontal filled redaction bar.
+const SVG_STYLE_SOLID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="2.2" y="6.6" width="19.6" height="10.8" rx="3.8" fill="#000000"/></svg>"##;
+
+/// Redaction style icon — Label: rounded outline chip enclosing a centered redaction dash.
+const SVG_STYLE_LABEL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="2.2" y="5.0" width="19.6" height="14.0" rx="4.2" stroke="#000000" stroke-width="2.0"/><rect x="7.4" y="10.9" width="9.2" height="2.2" rx="1.1" fill="#000000"/></svg>"##;
+
 #[cfg(test)]
 mod tests {
     use gpui::AssetSource;
@@ -177,7 +201,7 @@ mod tests {
     fn all_listed_svg_icons_load_valid_markup() {
         let assets = AshFadeAssets;
         let entries = assets.list("icons").expect("listing embedded icons");
-        assert_eq!(entries.len(), 23);
+        assert_eq!(entries.len(), 27);
         for path in entries {
             let bytes = assets
                 .load(path.as_ref())

@@ -224,13 +224,13 @@ impl CaptureOverlayView {
                     .pr_2()
                     .py_1p5()
                     .rounded(px(10.0))
-                    .bg(rgba(0x0c0c_0cf0))
+                    .bg(rgba(0x0808_08f2))
                     .border_1()
                     .border_color(rgba(0xffff_ff22))
                     .shadow(pal.stage_shadows())
                     .text_size(px(12.0))
                     .text_color(rgb(0x00f5_f5f5))
-                    .child(icon(icon_paths::CAPTURE, 14.0, rgb(0x0000_91ff).into()))
+                    .child(icon(icon_paths::CAPTURE, 14.0, rgb(0x00ee_590c).into()))
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::MEDIUM)
@@ -269,12 +269,12 @@ impl CaptureOverlayView {
                             .flex()
                             .items_center()
                             .rounded(px(6.0))
-                            .bg(rgb(0x00f5_f5f5))
-                            .hover(|s| s.bg(rgb(0x00ff_ffff)))
-                            .active(|s| s.bg(rgb(0x00dc_dcdc)))
+                            .bg(rgb(0x00e5_5309))
+                            .hover(|s| s.bg(rgb(0x00f2_6419)))
+                            .active(|s| s.bg(rgb(0x00cf_4706)))
                             .text_size(px(11.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x000a_0a0a))
+                            .text_color(rgb(0x00ff_ffff))
                             .child("Full screen"),
                     )
                     .with_animation(
@@ -310,7 +310,7 @@ impl CaptureOverlayView {
                     .top_0()
                     .w(px(1.0))
                     .h(px(vh))
-                    .bg(rgba(0x0091_ff99))
+                    .bg(rgba(0xee59_0c99))
                     .shadow(guide_shadow.clone())
                     .into_any_element(),
             );
@@ -321,7 +321,7 @@ impl CaptureOverlayView {
                     .top(px(cross_y))
                     .w(px(vw))
                     .h(px(1.0))
-                    .bg(rgba(0x0091_ff99))
+                    .bg(rgba(0xee59_0c99))
                     .shadow(guide_shadow)
                     .into_any_element(),
             );
@@ -424,7 +424,7 @@ impl CaptureOverlayView {
                 .h(px(sel_h))
                 .bg(veil)
                 .into_any_element(),
-            // Crisp Geist Blue selection frame with pure-white viewfinder corner brackets
+            // Crisp Ember Orange selection frame with pure-white viewfinder corner brackets
             div()
                 .absolute()
                 .left(px(left))
@@ -432,7 +432,7 @@ impl CaptureOverlayView {
                 .w(px(sel_w))
                 .h(px(sel_h))
                 .border_2()
-                .border_color(rgb(0x0000_91ff))
+                .border_color(rgb(0x00ee_590c))
                 .shadow(Palette::detection_box_shadows(true))
                 .when(sel_w >= 28.0 && sel_h >= 28.0, |this| {
                     this.children(Self::render_corner_brackets())
@@ -451,7 +451,7 @@ impl CaptureOverlayView {
                 .rounded(px(6.0))
                 .bg(rgba(0x0c0c_0cf2))
                 .border_1()
-                .border_color(rgb(0x0000_91ff))
+                .border_color(rgb(0x00ee_590c))
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgb(0x00f5_f5f5))
@@ -485,7 +485,7 @@ impl Render for CaptureOverlayView {
             .relative()
             .size_full()
             .font_family(crate::fonts::SANS)
-            .bg(rgb(0x000a_0a0a))
+            .bg(rgb(0x0000_0000))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key_down(event, window, cx);
             }))

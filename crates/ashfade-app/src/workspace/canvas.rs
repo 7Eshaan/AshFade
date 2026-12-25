@@ -98,7 +98,7 @@ impl AshFadeWorkspace {
     fn render_stage_backdrop(&self, pal: &Palette) -> impl IntoElement {
         let is_dark = pal.is_dark();
         let stage_bg: gpui::Hsla = if is_dark {
-            rgb(0x0006_0608).into()
+            rgb(0x0000_0000).into()
         } else {
             rgb(0x00ea_ecef).into()
         };
@@ -134,13 +134,13 @@ impl AshFadeWorkspace {
         )
     }
 
-    /// Crisp Geist Blue optical scanline with a translucent trailing veil.
+    /// Crisp Ember Orange optical scanline with a translucent trailing veil.
     fn render_scanline_overlay(&self, display_h: f32, pal: &Palette) -> Option<AnyElement> {
         let progress = self.scan_anim_progress?;
         let y = (display_h * progress).clamp(0.0, display_h);
         let trail_h = 48.0_f32.min(y);
-        let transparent = gpui::hsla(pal.blue.h, pal.blue.s, pal.blue.l, 0.0);
-        let veil = gpui::hsla(pal.blue.h, pal.blue.s, pal.blue.l, 0.28);
+        let transparent = gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.0);
+        let veil = gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.28);
 
         Some(
             div()
@@ -155,9 +155,9 @@ impl AshFadeWorkspace {
                     linear_color_stop(veil, 1.0),
                 ))
                 .border_b_2()
-                .border_color(pal.blue)
+                .border_color(pal.accent)
                 .shadow(vec![BoxShadow {
-                    color: gpui::hsla(pal.blue.h, pal.blue.s, pal.blue.l, 0.45),
+                    color: gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.45),
                     offset: point(px(0.0), px(1.0)),
                     blur_radius: px(8.0),
                     spread_radius: px(0.0),
@@ -175,7 +175,7 @@ impl AshFadeWorkspace {
     ) -> gpui::Stateful<gpui::Div> {
         let increment = cx.weak_entity();
         let decrement = cx.weak_entity();
-        let focus_ring = pal.blue;
+        let focus_ring = pal.accent;
         stage
             .cursor_col_resize()
             .tab_index(0)
@@ -387,19 +387,23 @@ impl AshFadeWorkspace {
                         .h(px(30.0))
                         .px_2p5()
                         .rounded(px(8.0))
-                        .bg(if overlays_on { pal.bg_hud } else { pal.blue_bg })
+                        .bg(if overlays_on {
+                            pal.bg_hud
+                        } else {
+                            pal.accent_bg
+                        })
                         .hover(move |s| {
                             if overlays_on {
                                 s.bg(pal.bg_hover).border_color(pal.border_strong)
                             } else {
-                                s.bg(pal.blue_bg).border_color(pal.blue)
+                                s.bg(pal.accent_bg).border_color(pal.accent)
                             }
                         })
                         .border_1()
                         .border_color(if overlays_on {
                             pal.border_default
                         } else {
-                            pal.blue_border
+                            pal.accent_border
                         })
                         .shadow(pal.hud_shadows())
                         .text_size(px(11.5))
@@ -407,7 +411,7 @@ impl AshFadeWorkspace {
                         .text_color(if overlays_on {
                             pal.text_secondary
                         } else {
-                            pal.blue_text
+                            pal.accent_text
                         })
                         .child(icon(
                             if overlays_on {
@@ -419,7 +423,7 @@ impl AshFadeWorkspace {
                             if overlays_on {
                                 pal.text_secondary
                             } else {
-                                pal.blue_text
+                                pal.accent_text
                             },
                         ))
                         .child(if overlays_on { "Overlays" } else { "Hidden" })
@@ -515,7 +519,7 @@ impl AshFadeWorkspace {
                         .border_color(pal.border_subtle)
                         .hover(|s| s.bg(pal.bg_hover))
                         .text_size(px(11.0))
-                        .text_color(pal.blue_text)
+                        .text_color(pal.accent_text)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Fit"),
                 )
@@ -739,7 +743,7 @@ impl AshFadeWorkspace {
             .when(is_hovered, gpui::Styled::border_2)
             .when(!is_hovered, gpui::Styled::border_1)
             .when(!det.enabled, gpui::Styled::border_dashed)
-            .border_color(if selected { pal.blue } else { border })
+            .border_color(if selected { pal.accent } else { border })
             .when(det.enabled, |el| {
                 el.shadow(Palette::detection_box_shadows(is_hovered || selected))
             })
@@ -813,10 +817,10 @@ impl AshFadeWorkspace {
                 .w(px(width))
                 .h(px(height))
                 .rounded(px(4.0))
-                .bg(gpui::hsla(pal.blue.h, pal.blue.s, pal.blue.l, 0.16))
+                .bg(gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.16))
                 .border_2()
                 .border_dashed()
-                .border_color(pal.blue)
+                .border_color(pal.accent)
                 .shadow(Palette::detection_box_shadows(true))
                 .into_any_element(),
         )

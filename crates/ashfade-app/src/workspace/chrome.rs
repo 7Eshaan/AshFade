@@ -6,7 +6,7 @@ use ashfade_core::{Preset, RedactionStyle};
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, PathBuilder, SharedString,
     SpringAnimation, WindowControlArea, canvas, div, ease_out_quint, fill, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    linear_gradient, point, prelude::*, px, rgba, size,
 };
 
 use super::{AshFadeWorkspace, LoadedImage, ScanState, Toast, ViewMode};
@@ -14,6 +14,15 @@ use crate::desktop::DesktopBridge;
 use crate::icons::{icon, paths as icon_paths};
 use crate::motion::{SPRING_POP, SPRING_TAB, render_liquid_toggle, render_scanning_shimmer_pill};
 use crate::theme::Palette;
+
+#[derive(Clone, Copy)]
+struct StyleSegmentSpec {
+    style: RedactionStyle,
+    icon_path: &'static str,
+    label: &'static str,
+    key_hint: &'static str,
+    width: f32,
+}
 
 impl AshFadeWorkspace {
     /// Paints a calm Vercel Geist architectural hairline grid centered on the opening window,
@@ -156,38 +165,22 @@ impl AshFadeWorkspace {
             .child(label.into())
     }
 
-    /// Original "Veiled Prism" emblem (solid revealed facet + Geist Blue redaction louvers)
-    /// paired with the clean AshFade wordmark.
+    /// Original "Veiled Prism" emblem (theme-aware revealed facet + Ember Orange redaction louvers)
+    /// rendered directly on the header chrome alongside the clean AshFade wordmark.
     fn render_brand_mark(pal: &Palette) -> impl IntoElement {
-        let tile_bg = if pal.is_dark() {
-            rgb(0x0015_1515)
-        } else {
-            rgb(0x0011_1111)
-        };
-        let tile_border = if pal.is_dark() {
-            pal.border_strong
-        } else {
-            rgb(0x0011_1111).into()
-        };
-
         div()
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap_2()
             .child(
                 div()
                     .relative()
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .rounded(px(6.5))
-                    .bg(tile_bg)
-                    .border_1()
-                    .border_color(tile_border)
-                    .shadow(pal.thumb_shadows())
+                    .w(px(21.0))
+                    .h(px(21.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(icon_paths::LOGO_FACET, 16.5, rgb(0x00f5_f5f5).into()))
+                    .child(icon(icon_paths::LOGO_FACET, 21.0, pal.text_primary))
                     .child(
                         div()
                             .absolute()
@@ -195,16 +188,12 @@ impl AshFadeWorkspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(
-                                icon_paths::LOGO_LOUVERS,
-                                16.5,
-                                rgb(0x0000_91ff).into(),
-                            )),
+                            .child(icon(icon_paths::LOGO_LOUVERS, 21.0, pal.accent)),
                     ),
             )
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(px(14.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(pal.text_primary)
                     .child("AshFade"),
@@ -232,7 +221,7 @@ impl AshFadeWorkspace {
             .w(px(total_w))
             .h(px(30.0))
             .p(px(PAD))
-            .rounded(px(7.0))
+            .rounded(px(8.0))
             .bg(pal.bg_track)
             .border_1()
             .border_color(pal.border_subtle)
@@ -242,7 +231,7 @@ impl AshFadeWorkspace {
                     .top(px(PAD))
                     .h(px(24.0))
                     .w(px(SEG_W))
-                    .rounded(px(5.0))
+                    .rounded(px(6.0))
                     .bg(pal.bg_elevated)
                     .border_1()
                     .border_color(pal.thumb_border)
@@ -487,10 +476,10 @@ impl AshFadeWorkspace {
             .w(px(30.0))
             .h(px(30.0))
             .rounded(px(7.0))
-            .bg(if open { pal.blue_bg } else { pal.bg_surface })
+            .bg(if open { pal.accent_bg } else { pal.bg_surface })
             .hover(move |s| {
                 if open {
-                    s.bg(pal.blue_bg).border_color(pal.blue)
+                    s.bg(pal.accent_bg).border_color(pal.accent)
                 } else {
                     s.bg(pal.bg_hover).border_color(pal.border_strong)
                 }
@@ -498,7 +487,7 @@ impl AshFadeWorkspace {
             .active(|s| s.bg(pal.bg_active))
             .border_1()
             .border_color(if open {
-                pal.blue_border
+                pal.accent_border
             } else {
                 pal.border_default
             })
@@ -507,7 +496,7 @@ impl AshFadeWorkspace {
                 icon_paths::SLIDERS,
                 14.0,
                 if open {
-                    pal.blue_text
+                    pal.accent_text
                 } else {
                     pal.text_secondary
                 },
@@ -559,29 +548,124 @@ impl AshFadeWorkspace {
             .child(self.render_settings_toggle_btn(pal, cx))
     }
 
-    /// Elastic spring-animated 4-segment Redaction Style switcher (`1 Blur | 2 Pixel | 3 Solid | 4 Label`).
-    fn render_style_switcher(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        const SEG_W: f32 = 62.0;
-        const PAD: f32 = 2.0;
-        let active_idx = Self::style_index(self.config.style);
-        let target_x = PAD + (active_idx as f32) * SEG_W;
-        let total_w = PAD * 2.0 + SEG_W * 4.0 + 2.0;
+    fn render_style_segment(
+        idx: usize,
+        spec: StyleSegmentSpec,
+        is_active: bool,
+        pal: &Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(("style-seg", idx))
+            .cursor_pointer()
+            .relative()
+            .w(px(spec.width))
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .text_size(px(12.0))
+            .font_weight(if is_active {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .text_color(if is_active {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            })
+            .hover(|s| s.text_color(pal.text_primary))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.handle_set_style(spec.style, window, cx);
+            }))
+            .child(icon(
+                spec.icon_path,
+                13.0,
+                if is_active {
+                    pal.accent
+                } else {
+                    pal.text_muted
+                },
+            ))
+            .child(spec.label)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(15.0))
+                    .min_w(px(14.0))
+                    .px(px(3.5))
+                    .rounded(px(3.5))
+                    .bg(if is_active { pal.soft_fill } else { pal.kbd_bg })
+                    .border_1()
+                    .border_color(if is_active {
+                        pal.border_strong
+                    } else {
+                        pal.kbd_border
+                    })
+                    .font_family(Self::monospace_font())
+                    .text_size(px(9.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if is_active {
+                        pal.text_secondary
+                    } else {
+                        pal.text_muted
+                    })
+                    .child(spec.key_hint),
+            )
+    }
 
-        let styles = [
-            (RedactionStyle::Blur, "1", "Blur"),
-            (RedactionStyle::Pixelate, "2", "Pixel"),
-            (RedactionStyle::Solid, "3", "Solid"),
-            (RedactionStyle::Label, "4", "Label"),
+    /// Elastic spring-animated 4-segment Redaction Style switcher with bespoke Ember-accented
+    /// icons, full style labels, and `1`–`4` keybind badges.
+    fn render_style_switcher(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        const PAD: f32 = 3.0;
+        const SPECS: [StyleSegmentSpec; 4] = [
+            StyleSegmentSpec {
+                style: RedactionStyle::Blur,
+                icon_path: icon_paths::STYLE_BLUR,
+                label: "Blur",
+                key_hint: "1",
+                width: 76.0,
+            },
+            StyleSegmentSpec {
+                style: RedactionStyle::Pixelate,
+                icon_path: icon_paths::STYLE_PIXELATE,
+                label: "Pixelate",
+                key_hint: "2",
+                width: 98.0,
+            },
+            StyleSegmentSpec {
+                style: RedactionStyle::Solid,
+                icon_path: icon_paths::STYLE_SOLID,
+                label: "Solid",
+                key_hint: "3",
+                width: 80.0,
+            },
+            StyleSegmentSpec {
+                style: RedactionStyle::Label,
+                icon_path: icon_paths::STYLE_LABEL,
+                label: "Label",
+                key_hint: "4",
+                width: 82.0,
+            },
         ];
+
+        let active_idx = Self::style_index(self.config.style);
+        let target_x: f32 = PAD + SPECS[..active_idx].iter().map(|s| s.width).sum::<f32>();
+        let target_w: f32 = SPECS[active_idx].width;
+        let total_w: f32 = PAD * 2.0 + SPECS.iter().map(|s| s.width).sum::<f32>() + 2.0;
 
         div()
             .relative()
             .flex()
             .items_center()
             .w(px(total_w))
-            .h(px(32.0))
+            .h(px(34.0))
             .p(px(PAD))
-            .rounded(px(7.0))
+            .rounded(px(9.0))
             .bg(pal.bg_track)
             .border_1()
             .border_color(pal.border_subtle)
@@ -589,65 +673,35 @@ impl AshFadeWorkspace {
                 div()
                     .absolute()
                     .top(px(PAD))
-                    .h(px(26.0))
-                    .w(px(SEG_W))
-                    .rounded(px(5.0))
-                    .bg(pal.bg_elevated)
-                    .border_1()
-                    .border_color(pal.thumb_border)
-                    .shadow(pal.thumb_shadows())
                     .with_spring(
-                        "style-seg-thumb",
+                        "style-seg-thumb-x",
                         SpringAnimation::new(SPRING_TAB).to(target_x),
                         |el, x| el.left(px(x)),
-                    ),
-            )
-            .children(styles.into_iter().map(|(style, key_hint, label)| {
-                let is_active = self.config.style == style;
-                div()
-                    .id(("style-seg", Self::style_index(style)))
-                    .cursor_pointer()
-                    .relative()
-                    .w(px(SEG_W))
-                    .h(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .text_size(px(11.5))
-                    .font_weight(if is_active {
-                        gpui::FontWeight::SEMIBOLD
-                    } else {
-                        gpui::FontWeight::MEDIUM
-                    })
-                    .text_color(if is_active {
-                        pal.text_primary
-                    } else {
-                        pal.text_secondary
-                    })
-                    .hover(|s| s.text_color(pal.text_primary))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.handle_set_style(style, window, cx);
-                    }))
+                    )
                     .child(
                         div()
-                            .font_family(Self::monospace_font())
-                            .text_size(px(9.5))
-                            .text_color(if is_active {
-                                pal.text_secondary
-                            } else {
-                                pal.text_muted
-                            })
-                            .child(key_hint),
-                    )
-                    .child(label)
+                            .h(px(26.0))
+                            .rounded(px(6.5))
+                            .bg(pal.bg_elevated)
+                            .border_1()
+                            .border_color(pal.thumb_border)
+                            .shadow(pal.thumb_shadows())
+                            .with_spring(
+                                "style-seg-thumb-w",
+                                SpringAnimation::new(SPRING_TAB).to(target_w),
+                                |el, w| el.w(px(w)),
+                            ),
+                    ),
+            )
+            .children(SPECS.into_iter().enumerate().map(|(idx, spec)| {
+                Self::render_style_segment(idx, spec, self.config.style == spec.style, pal, cx)
             }))
     }
 
     /// Elastic spring-animated 3-segment Sensitivity Preset switcher (`Minimal | Balanced | Paranoid`).
     fn render_preset_switcher(&self, pal: &Palette, cx: &Context<Self>) -> impl IntoElement {
         const SEG_W: f32 = 64.0;
-        const PAD: f32 = 2.0;
+        const PAD: f32 = 3.0;
         let active_idx = Self::preset_index(self.config.preset);
         let target_x = PAD + (active_idx as f32) * SEG_W;
         let total_w = PAD * 2.0 + SEG_W * 3.0 + 2.0;
@@ -663,9 +717,9 @@ impl AshFadeWorkspace {
             .flex()
             .items_center()
             .w(px(total_w))
-            .h(px(32.0))
+            .h(px(34.0))
             .p(px(PAD))
-            .rounded(px(7.0))
+            .rounded(px(9.0))
             .bg(pal.bg_track)
             .border_1()
             .border_color(pal.border_subtle)
@@ -675,7 +729,7 @@ impl AshFadeWorkspace {
                     .top(px(PAD))
                     .h(px(26.0))
                     .w(px(SEG_W))
-                    .rounded(px(5.0))
+                    .rounded(px(6.5))
                     .bg(pal.bg_elevated)
                     .border_1()
                     .border_color(pal.thumb_border)
@@ -792,7 +846,7 @@ impl AshFadeWorkspace {
             ScanState::Ready => pal.green,
             ScanState::Failed => pal.red,
             ScanState::Reviewed => pal.amber,
-            ScanState::Pending | ScanState::Empty => pal.blue,
+            ScanState::Pending | ScanState::Empty => pal.accent,
         };
 
         div()
@@ -893,17 +947,9 @@ impl AshFadeWorkspace {
             .into_any_element()
     }
 
-    fn render_copy_confirm_sheen(confirm_gen: usize, pal: &Palette) -> impl IntoElement {
-        let sheen_edge = if pal.is_dark() {
-            rgba(0x0000_0000)
-        } else {
-            rgba(0xffff_ff00)
-        };
-        let sheen_core = if pal.is_dark() {
-            rgba(0xffff_ff88)
-        } else {
-            rgba(0xffff_ff48)
-        };
+    fn render_copy_confirm_sheen(confirm_gen: usize) -> impl IntoElement {
+        let sheen_edge = rgba(0xffff_ff00);
+        let sheen_core = rgba(0xffff_ff55);
         div()
             .absolute()
             .top_0()
@@ -1004,7 +1050,7 @@ impl AshFadeWorkspace {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(ink)
             .when(copied, |btn| {
-                btn.child(Self::render_copy_confirm_sheen(confirm_gen, pal))
+                btn.child(Self::render_copy_confirm_sheen(confirm_gen))
             })
             .with_spring(
                 "copy-btn-morph",

@@ -68,7 +68,7 @@ impl AshFadeWorkspace {
                             .child(subtitle),
                     ),
             )
-            .child(render_liquid_toggle(id, active, pal.blue, pal))
+            .child(render_liquid_toggle(id, active, pal.accent, pal))
     }
 
     #[cfg(target_os = "macos")]
@@ -91,17 +91,21 @@ impl AshFadeWorkspace {
             .px_2p5()
             .py_2()
             .rounded(px(8.0))
-            .bg(if active { pal.blue_bg } else { pal.bg_surface })
+            .bg(if active {
+                pal.accent_bg
+            } else {
+                pal.bg_surface
+            })
             .hover(move |s| {
                 if active {
-                    s.bg(pal.blue_bg).border_color(pal.blue)
+                    s.bg(pal.accent_bg).border_color(pal.accent)
                 } else {
                     s.bg(pal.bg_hover).border_color(pal.border_strong)
                 }
             })
             .border_1()
             .border_color(if active {
-                pal.blue_border
+                pal.accent_border
             } else {
                 pal.border_default
             })
@@ -113,7 +117,7 @@ impl AshFadeWorkspace {
                     .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(if active {
-                        pal.blue_text
+                        pal.accent_text
                     } else {
                         pal.text_primary
                     })
@@ -225,17 +229,21 @@ impl AshFadeWorkspace {
                                     .px_2p5()
                                     .py_2()
                                     .rounded(px(8.0))
-                                    .bg(if active { pal.blue_bg } else { pal.bg_surface })
+                                    .bg(if active {
+                                        pal.accent_bg
+                                    } else {
+                                        pal.bg_surface
+                                    })
                                     .hover(move |s| {
                                         if active {
-                                            s.bg(pal.blue_bg).border_color(pal.blue)
+                                            s.bg(pal.accent_bg).border_color(pal.accent)
                                         } else {
                                             s.bg(pal.bg_hover).border_color(pal.border_strong)
                                         }
                                     })
                                     .border_1()
                                     .border_color(if active {
-                                        pal.blue_border
+                                        pal.accent_border
                                     } else {
                                         pal.border_default
                                     })
@@ -252,7 +260,7 @@ impl AshFadeWorkspace {
                                                     .text_size(px(12.0))
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(if active {
-                                                        pal.blue_text
+                                                        pal.accent_text
                                                     } else {
                                                         pal.text_primary
                                                     })
@@ -262,7 +270,7 @@ impl AshFadeWorkspace {
                                                 el.child(icon(
                                                     icon_paths::CHECK,
                                                     11.0,
-                                                    pal.blue_text,
+                                                    pal.accent_text,
                                                 ))
                                             }),
                                     )
@@ -399,7 +407,7 @@ impl AshFadeWorkspace {
                             }))
                             .text_size(px(11.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(pal.blue_text)
+                            .text_color(pal.accent_text)
                             .hover(gpui::Styled::underline)
                             .child("Reset defaults"),
                     ),

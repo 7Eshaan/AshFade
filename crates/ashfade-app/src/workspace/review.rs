@@ -334,8 +334,8 @@ impl AshFadeWorkspace {
                 .h(px(b.height as f32 * scale))
                 .rounded(px(4.0))
                 .border_2()
-                .border_color(pal.blue)
-                .bg(gpui::hsla(pal.blue.h, pal.blue.s, pal.blue.l, 0.2))
+                .border_color(pal.accent)
+                .bg(gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.2))
                 .shadow(Palette::detection_box_shadows(true))
                 .into_any_element(),
         )
@@ -401,18 +401,18 @@ impl AshFadeWorkspace {
             .px_2p5()
             .rounded(px(6.))
             .bg(if is_primary {
-                pal.blue_bg
+                pal.accent_bg
             } else {
                 pal.bg_surface
             })
             .border_1()
             .border_color(if is_primary {
-                pal.blue_border
+                pal.accent_border
             } else {
                 pal.border_default
             })
             .text_color(if is_primary {
-                pal.blue_text
+                pal.accent_text
             } else {
                 pal.text_primary
             })
@@ -423,7 +423,7 @@ impl AshFadeWorkspace {
             })
             .hover(move |el| {
                 if is_primary {
-                    el.bg(pal.blue_bg).border_color(pal.blue)
+                    el.bg(pal.accent_bg).border_color(pal.accent)
                 } else {
                     el.bg(pal.bg_hover).border_color(pal.border_strong)
                 }
@@ -468,7 +468,7 @@ impl AshFadeWorkspace {
             .text_size(px(11.5))
             .text_color(pal.text_secondary)
             .whitespace_nowrap()
-            .child(icon(icon_paths::CAPTURE, 13.5, pal.blue))
+            .child(icon(icon_paths::CAPTURE, 13.5, pal.accent))
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -692,7 +692,7 @@ impl AshFadeWorkspace {
                     .size(px(9.))
                     .rounded(px(2.5))
                     .border_1()
-                    .border_color(pal.blue)
+                    .border_color(pal.accent)
                     .bg(rgb(0x00ff_ffff))
                     .shadow(pal.thumb_shadows())
                     .cursor(if r == b {

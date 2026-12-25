@@ -323,7 +323,7 @@ fn blend_watching_dot(rgba: &mut [u8], size: usize, x: usize, y: usize, fx: f32,
 
 /// Synthesizes a Retina 44×44 anti-aliased AshFade "Veiled Prism" mark for the system tray.
 /// - `watching`: adds a crisp Geist Green armed beacon dot at top-right.
-/// - `scan_t`: when `Some(0.0..1.0)`, plays a continuous Geist Blue laser sweep.
+/// - `scan_t`: when `Some(0.0..1.0)`, plays a continuous Ember Orange laser sweep.
 fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_icon::BadIcon> {
     const SIZE: usize = 44;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
@@ -360,17 +360,17 @@ fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_
             let facet_cov = (0.65 - facet_d).clamp(0.0, 1.0);
             if facet_cov > 0.0 {
                 let alpha = if scan_t.is_some() { 0.78 } else { 0.96 };
-                blend_pixel(&mut rgba, SIZE, x, y, [245, 245, 245], facet_cov * alpha);
+                blend_pixel(&mut rgba, SIZE, x, y, [246, 242, 234], facet_cov * alpha);
             }
 
             if let Some(t) = scan_t {
                 let louver_cov = (0.65 - louvers_d).clamp(0.0, 1.0);
                 if louver_cov > 0.0 {
                     let pulse = 0.35 + 0.25 * (t * std::f32::consts::TAU).sin();
-                    blend_pixel(&mut rgba, SIZE, x, y, [0, 145, 255], louver_cov * pulse);
+                    blend_pixel(&mut rgba, SIZE, x, y, [238, 89, 12], louver_cov * pulse);
                 }
 
-                // Seamless Geist Blue ping-pong laser sweep
+                // Seamless Ember Orange ping-pong laser sweep
                 let eased = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
                 let beam_y = 10.5 + eased * 23.0;
                 let dist_beam = (fy - beam_y).abs();
@@ -381,15 +381,15 @@ fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_
                         SIZE,
                         x,
                         y,
-                        [0, 145, 255],
+                        [238, 89, 12],
                         glow * 0.55 * outer_cov,
                     );
                 }
                 let beam_d = sd_rounded_box(fx, fy, center, beam_y, 12.5, 1.35, 1.0);
                 let beam_cov = (0.7 - beam_d).clamp(0.0, 1.0);
-                blend_pixel(&mut rgba, SIZE, x, y, [120, 200, 255], beam_cov);
+                blend_pixel(&mut rgba, SIZE, x, y, [255, 174, 122], beam_cov);
             } else {
-                // Soft Geist Blue ambient bloom around the redaction louvers
+                // Soft Ember Orange ambient bloom around the redaction louvers
                 if outer_cov > 0.0 && louvers_d > 0.0 && louvers_d < 4.5 {
                     let bloom = (1.0 - louvers_d / 4.5).powi(2);
                     blend_pixel(
@@ -397,13 +397,13 @@ fn build_shutter_icon(watching: bool, scan_t: Option<f32>) -> Result<Icon, tray_
                         SIZE,
                         x,
                         y,
-                        [0, 145, 255],
+                        [238, 89, 12],
                         bloom * 0.22 * outer_cov,
                     );
                 }
                 let louver_cov = (0.65 - louvers_d).clamp(0.0, 1.0);
                 if louver_cov > 0.0 {
-                    blend_pixel(&mut rgba, SIZE, x, y, [18, 152, 255], louver_cov);
+                    blend_pixel(&mut rgba, SIZE, x, y, [238, 89, 12], louver_cov);
                 }
             }
 
@@ -518,25 +518,27 @@ fn render_dock_icon_png(size: usize) -> Option<Vec<u8>> {
             let unit = (half * 1.48) / 24.0;
             let (facet_d, louvers_d) = sd_ashfade_mark(fx, fy, center, unit);
 
-            // Subtle Geist Blue ambient glow beneath the redaction louvers
+            // Subtle Ember Orange ambient glow beneath the redaction louvers
             if body_cov > 0.0 && louvers_d > 0.0 && louvers_d < s * 0.14 {
                 let glow = (1.0 - louvers_d / (s * 0.14)).powi(2);
-                blend_pixel(&mut rgba, size, x, y, [0, 145, 255], glow * 0.22 * body_cov);
+                blend_pixel(&mut rgba, size, x, y, [238, 89, 12], glow * 0.24 * body_cov);
             }
 
             let facet_cov = (0.75 - facet_d).clamp(0.0, 1.0);
             if facet_cov > 0.0 {
                 let lv = ((fy - (center - half * 0.6)) / (half * 1.2)).clamp(0.0, 1.0);
-                let luma = (252.0 - lv * 22.0).round() as u8;
-                blend_pixel(&mut rgba, size, x, y, [luma, luma, luma], facet_cov);
+                let r = (250.0 - lv * 18.0).round() as u8;
+                let g = (245.0 - lv * 19.0).round() as u8;
+                let b = (236.0 - lv * 20.0).round() as u8;
+                blend_pixel(&mut rgba, size, x, y, [r, g, b], facet_cov);
             }
 
             let louvers_cov = (0.75 - louvers_d).clamp(0.0, 1.0);
             if louvers_cov > 0.0 {
                 let sv = ((fy - (center - half * 0.2)) / (half * 0.9)).clamp(0.0, 1.0);
-                let r = (24.0 - sv * 18.0).clamp(0.0, 255.0).round() as u8;
-                let g = (162.0 - sv * 46.0).clamp(0.0, 255.0).round() as u8;
-                let b = (255.0 - sv * 18.0).clamp(0.0, 255.0).round() as u8;
+                let r = (245.0 - sv * 26.0).clamp(0.0, 255.0).round() as u8;
+                let g = (102.0 - sv * 30.0).clamp(0.0, 255.0).round() as u8;
+                let b = (22.0 - sv * 12.0).clamp(0.0, 255.0).round() as u8;
                 blend_pixel(&mut rgba, size, x, y, [r, g, b], louvers_cov);
             }
         }

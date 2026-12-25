@@ -3,9 +3,9 @@
 //! Motion vocabulary adapted from Geist, Bluma, Bencho, Skiper UI, and beui.dev:
 //! - Analytic GPUI springs (`SpringConfig`) that settle to 0 frames/sec at rest (preserving 0.0%
 //!   idle CPU).
-//! - Bencho-inspired liquid droplet toggle switches (`render_liquid_toggle`) with custom Geist
-//!   accent fills (Green for Auto-Watch, Blue for Settings toggles).
-//! - Crisp Geist Blue optical scanning shimmer pill (`render_scanning_shimmer_pill`).
+//! - Bencho-inspired liquid droplet toggle switches (`render_liquid_toggle`) with custom
+//!   accent fills (Green for Auto-Watch, Ember Orange for Settings toggles).
+//! - Crisp Ember Orange optical scanning shimmer pill (`render_scanning_shimmer_pill`).
 //! - Subtle directional settle for live numeric counters (padding, zoom).
 
 use std::time::Duration;
@@ -106,18 +106,18 @@ pub(crate) fn render_liquid_toggle(
         )
 }
 
-/// Renders a Geist Blue shimmer status pill while OCR or PNG verification runs.
+/// Renders an Ember Orange shimmer status pill while OCR or PNG verification runs.
 /// Only mounted during active background work so idle CPU remains strictly 0.0%.
 pub(crate) fn render_scanning_shimmer_pill(
     id: &'static str,
     label: &'static str,
     pal: &Palette,
 ) -> impl IntoElement {
-    let beam_edge = gpui::hsla(pal.blue.h, pal.blue.s, pal.blue.l, 0.0);
+    let beam_edge = gpui::hsla(pal.accent.h, pal.accent.s, pal.accent.l, 0.0);
     let beam_core = gpui::hsla(
-        pal.blue.h,
-        pal.blue.s,
-        pal.blue.l,
+        pal.accent.h,
+        pal.accent.s,
+        pal.accent.l,
         if pal.is_dark() { 0.24 } else { 0.14 },
     );
 
@@ -130,9 +130,9 @@ pub(crate) fn render_scanning_shimmer_pill(
         .h(px(24.0))
         .px_2p5()
         .rounded_full()
-        .bg(pal.blue_bg)
+        .bg(pal.accent_bg)
         .border_1()
-        .border_color(pal.blue_border)
+        .border_color(pal.accent_border)
         .child(
             div()
                 .absolute()
@@ -159,7 +159,7 @@ pub(crate) fn render_scanning_shimmer_pill(
                 .w(px(5.5))
                 .h(px(5.5))
                 .rounded_full()
-                .bg(pal.blue)
+                .bg(pal.accent)
                 .with_animation(
                     SharedString::from(format!("shimmer-dot-{id}")),
                     Animation::new(Duration::from_millis(900))
@@ -173,7 +173,7 @@ pub(crate) fn render_scanning_shimmer_pill(
                 .relative()
                 .text_size(px(11.5))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(pal.blue_text)
+                .text_color(pal.accent_text)
                 .child(label),
         )
 }
